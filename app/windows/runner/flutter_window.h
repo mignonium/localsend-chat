@@ -2,7 +2,9 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -15,6 +17,11 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  // Intercepts native Win32 paste commands (Ctrl+V, Chinese IME Ctrl+V,
+  // WM_PASTE, and Windows 11 Win+V synthetic SendInput sequences) before
+  // Flutter's Windows embedder can drop malformed scancode==0 events.
+  bool HandlePreDispatchMessage(MSG* msg);
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -23,11 +30,21 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void TriggerNativePaste(bool is_synthetic);
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Channel used to notify Dart when native Win32 Ctrl+V / Win+V arrives.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      paste_channel_;
+
+  ULONGLONG last_synthetic_ctrl_tick_ = 0;
+  ULONGLONG last_paste_tick_ = 0;
+  bool swallow_next_v_keyup_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

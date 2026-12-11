@@ -80,52 +80,54 @@ Future<String?> readSystemClipboardText({int maxAttempts = 3}) async {
 /// bitmap on the clipboard) paste as text rather than an unwanted screenshot dialog.
 Future<ChatClipboardPayload> readSystemClipboard({
   bool mediaOnly = false,
+  int maxAttempts = 4,
 }) async {
-  // 1. Check copied files (primarily desktop file managers).
-  if (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android])) {
-    try {
-      final rawFiles = await Pasteboard.files();
-      final validFiles = rawFiles.where((path) => path.isNotEmpty && File(path).existsSync()).toList();
-      if (validFiles.isNotEmpty) {
-        return ChatClipboardPayload(filePaths: List<String>.unmodifiable(validFiles));
+  final attempts = maxAttempts < 1 ? 1 : maxAttempts;
+  for (int attempt = 0; attempt < attempts; attempt++) {
+    // 1. Check copied files (primarily desktop file managers).
+    if (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android])) {
+      try {
+        final rawFiles = await Pasteboard.files();
+        final validFiles = rawFiles.where((path) => path.isNotEmpty && File(path).existsSync()).toList();
+        if (validFiles.isNotEmpty) {
+          return ChatClipboardPayload(filePaths: List<String>.unmodifiable(validFiles));
+        }
+      } catch (e) {
+        _logger.fine('Pasteboard.files unavailable on current platform: $e');
       }
-    } catch (e) {
-      _logger.fine('Pasteboard.files unavailable on current platform: $e');
     }
-  }
 
-  // 2. Check plain text (fast single attempt first; if present alongside a bitmap like Word/Excel, prefer text).
-  final quickText = await readSystemClipboardText(maxAttempts: 1);
+    // 2. Check plain text (fast single attempt per cycle; if present alongside a bitmap like Word/Excel, prefer text).
+    final quickText = await readSystemClipboardText(maxAttempts: 1);
 
-  // 3. Check copied screenshot / bitmap image when there is no plain text.
-  if ((quickText == null || quickText.trim().isEmpty) &&
-      (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android]))) {
-    try {
-      final rawImage = await Pasteboard.image;
-      if (rawImage != null && rawImage.isNotEmpty) {
-        final normalized = await _normalizeClipboardImage(rawImage);
-        return ChatClipboardPayload(
-          imageBytes: normalized.bytes,
-          imageFileName: normalized.fileName,
-        );
+    // 3. Check copied screenshot / bitmap image when there is no plain text.
+    if ((quickText == null || quickText.trim().isEmpty) &&
+        (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android]))) {
+      try {
+        final rawImage = await Pasteboard.image;
+        if (rawImage != null && rawImage.isNotEmpty) {
+          final normalized = await _normalizeClipboardImage(rawImage);
+          return ChatClipboardPayload(
+            imageBytes: normalized.bytes,
+            imageFileName: normalized.fileName,
+          );
+        }
+      } catch (e) {
+        _logger.fine('Pasteboard.image unavailable on current platform: $e');
       }
-    } catch (e) {
-      _logger.fine('Pasteboard.image unavailable on current platform: $e');
     }
-  }
 
-  if (mediaOnly) {
-    return ChatClipboardPayload.empty;
-  }
+    if (quickText != null && quickText.trim().isNotEmpty) {
+      return mediaOnly ? ChatClipboardPayload.empty : ChatClipboardPayload(text: quickText);
+    }
 
-  if (quickText != null && quickText.trim().isNotEmpty) {
-    return ChatClipboardPayload(text: quickText);
-  }
-
-  // Retry once more in case Windows Win+V briefly locked the clipboard.
-  final retriedText = await readSystemClipboardText(maxAttempts: 2);
-  if (retriedText != null && retriedText.trim().isNotEmpty) {
-    return ChatClipboardPayload(text: retriedText);
+    // Windows Win+V Clipboard History momentarily locks OpenClipboard right before
+    // injecting Ctrl+V; wait briefly and retry ALL formats (files, text, AND images).
+    if (attempt + 1 < attempts && checkPlatformIsDesktop()) {
+      await Future<void>.delayed(const Duration(milliseconds: 55));
+    } else {
+      break;
+    }
   }
 
   return ChatClipboardPayload.empty;

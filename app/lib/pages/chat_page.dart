@@ -31,6 +31,7 @@ import 'package:localsend_app/util/native/channel/android_channel.dart' as andro
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/ui/asset_picker_translated_text_delegate.dart';
+import 'package:localsend_app/util/windows_paste_channel.dart';
 import 'package:localsend_app/widget/chat/chat_clipboard_preview_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_filter_bar.dart';
 import 'package:localsend_app/widget/chat/chat_invalid_files_dialog.dart';
@@ -107,6 +108,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
     _inputFocusNode = FocusNode(onKeyEvent: _handleDesktopKeyEvent);
     if (checkPlatformIsDesktop()) {
       HardwareKeyboard.instance.addHandler(_handleGlobalDesktopPasteKey);
+      WindowsPasteChannel.instance.addHandler(_handleNativeWindowsPaste);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -138,6 +140,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
   void dispose() {
     if (checkPlatformIsDesktop()) {
       HardwareKeyboard.instance.removeHandler(_handleGlobalDesktopPasteKey);
+      WindowsPasteChannel.instance.removeHandler(_handleNativeWindowsPaste);
     }
     try {
       if (ref.read(chatProvider).activePeerFingerprint == widget.peerFingerprint) {
@@ -305,6 +308,28 @@ class _ChatPageState extends State<ChatPage> with Refena {
     return primaryModifier && !HardwareKeyboard.instance.isAltPressed;
   }
 
+  /// Handles native Win32 paste events bridged from `flutter_window.cpp`
+  /// (fixing Windows 11 `Win+V` clipboard history + Chinese IME `Ctrl+V`).
+  bool _handleNativeWindowsPaste({required bool isSynthetic}) {
+    if (!mounted) {
+      return false;
+    }
+    if (_searchFocusNode.hasFocus) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      return false;
+    }
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus != null && primaryFocus != _inputFocusNode && primaryFocus.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return false;
+    }
+
+    _triggerSmartPasteDebounced(initialDelayMs: isSynthetic ? 40 : 0);
+    return true;
+  }
+
   /// Catches desktop `Ctrl+V` / `Cmd+V` AND synthetic `Ctrl+V` injected by Windows `Win+V`
   /// clipboard history even if `Win+V` briefly unfocused the text input field.
   bool _handleGlobalDesktopPasteKey(KeyEvent event) {
@@ -329,16 +354,16 @@ class _ChatPageState extends State<ChatPage> with Refena {
     return true;
   }
 
-  void _triggerSmartPasteDebounced() {
+  void _triggerSmartPasteDebounced({int initialDelayMs = 0}) {
     final now = DateTime.now();
-    if (_lastPasteTriggerAt != null && now.difference(_lastPasteTriggerAt!).inMilliseconds < 80) {
+    if (_lastPasteTriggerAt != null && now.difference(_lastPasteTriggerAt!).inMilliseconds < 120) {
       return;
     }
     _lastPasteTriggerAt = now;
     if (!_inputFocusNode.hasFocus) {
       _inputFocusNode.requestFocus();
     }
-    unawaited(_handleSmartPaste(peerTitle: _latestPeerTitle, isSelf: _latestIsSelf));
+    unawaited(_handleSmartPaste(peerTitle: _latestPeerTitle, isSelf: _latestIsSelf, initialDelayMs: initialDelayMs));
   }
 
   KeyEventResult _handleDesktopKeyEvent(FocusNode node, KeyEvent event) {
@@ -520,7 +545,15 @@ class _ChatPageState extends State<ChatPage> with Refena {
   /// Smart `Ctrl+V` / `Cmd+V` / Windows `Win+V` handler inside the input field:
   /// - If clipboard holds local files or a standalone screenshot image -> shows frosted preview dialog for one-click send.
   /// - Otherwise -> reads plain text (with retry for Windows `Win+V` lock) and inserts cleanly at cursor.
-  Future<void> _handleSmartPaste({required String peerTitle, required bool isSelf}) async {
+  Future<void> _handleSmartPaste({
+    required String peerTitle,
+    required bool isSelf,
+    int initialDelayMs = 0,
+  }) async {
+    if (initialDelayMs > 0) {
+      await Future<void>.delayed(Duration(milliseconds: initialDelayMs));
+      if (!mounted) return;
+    }
     final payload = await readSystemClipboard(mediaOnly: false);
     if (!mounted) return;
 
