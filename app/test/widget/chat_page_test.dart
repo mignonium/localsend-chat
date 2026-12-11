@@ -201,13 +201,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verify segmented control labels and pinned banner are rendered.
+      // Verify segmented control labels, pinned banner, and bottom clipboard button are rendered.
       expect(find.text('全部'), findsOneWidget);
       expect(find.text('图片'), findsOneWidget);
       expect(find.text('文件'), findsOneWidget);
       expect(find.text('链接'), findsOneWidget);
       expect(find.text('收藏'), findsOneWidget);
       expect(find.text('置顶消息'), findsOneWidget);
+      expect(find.byTooltip('一键发送剪贴板内容'), findsOneWidget);
 
       // Switch to '文件' tab -> only file card remains visible (text bubble filtered out).
       await tester.tap(find.text('文件'));

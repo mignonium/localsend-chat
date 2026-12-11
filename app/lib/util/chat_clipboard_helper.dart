@@ -1,0 +1,196 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/util/determine_image_type.dart';
+import 'package:localsend_app/util/image_converter.dart';
+import 'package:localsend_app/util/native/cross_file_converters.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_isolates/model/file_type.dart';
+import 'package:logging/logging.dart';
+import 'package:pasteboard/pasteboard.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+final _logger = Logger('ChatClipboardHelper');
+
+/// Normalized snapshot of the current system clipboard contents.
+class ChatClipboardPayload {
+  final String? text;
+  final Uint8List? imageBytes;
+  final String? imageFileName;
+  final List<String> filePaths;
+
+  const ChatClipboardPayload({
+    this.text,
+    this.imageBytes,
+    this.imageFileName,
+    this.filePaths = const [],
+  });
+
+  static const empty = ChatClipboardPayload();
+
+  bool get hasText => text != null && text!.trim().isNotEmpty;
+  bool get hasImage => imageBytes != null && imageBytes!.isNotEmpty;
+  bool get hasFiles => filePaths.isNotEmpty;
+  bool get hasMediaOrFiles => hasImage || hasFiles;
+  bool get isEmpty => !hasText && !hasImage && !hasFiles;
+}
+
+/// Reads the system clipboard with full cross-platform safety.
+///
+/// Desktop APIs (`Pasteboard.files`, `Pasteboard.image`) are guarded so mobile
+/// platforms and headless tests degrade safely without throwing.
+///
+/// When [mediaOnly] is true (used for `Ctrl+V` / `Cmd+V` interception), plain text
+/// is ignored so normal text paste runs natively.
+Future<ChatClipboardPayload> readSystemClipboard({
+  bool mediaOnly = false,
+}) async {
+  // 1. Check copied files (primarily desktop file managers).
+  if (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android])) {
+    try {
+      final rawFiles = await Pasteboard.files();
+      final validFiles = rawFiles.where((path) => path.isNotEmpty && File(path).existsSync()).toList();
+      if (validFiles.isNotEmpty) {
+        return ChatClipboardPayload(filePaths: List<String>.unmodifiable(validFiles));
+      }
+    } catch (e) {
+      _logger.fine('Pasteboard.files unavailable on current platform: $e');
+    }
+
+    // 2. Check copied screenshot / bitmap image.
+    try {
+      final rawImage = await Pasteboard.image;
+      if (rawImage != null && rawImage.isNotEmpty) {
+        final normalized = await _normalizeClipboardImage(rawImage);
+        return ChatClipboardPayload(
+          imageBytes: normalized.bytes,
+          imageFileName: normalized.fileName,
+        );
+      }
+    } catch (e) {
+      _logger.fine('Pasteboard.image unavailable on current platform: $e');
+    }
+  }
+
+  if (mediaOnly) {
+    return ChatClipboardPayload.empty;
+  }
+
+  // 3. Fallback to plain text / URL across all platforms (Windows, macOS, Linux, Android, iOS).
+  try {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text;
+    if (text != null && text.trim().isNotEmpty) {
+      return ChatClipboardPayload(text: text);
+    }
+  } catch (e) {
+    _logger.fine('Clipboard.getData failed: $e');
+  }
+
+  return ChatClipboardPayload.empty;
+}
+
+/// Converts a [ChatClipboardPayload]'s files or screenshot bytes into [CrossFile] items.
+///
+/// - Existing local files keep their original absolute path (never copied).
+/// - RAM-only screenshots are written once to `<appSupportDir>/chat_history/clipboard_images/`
+///   so they have a real local path for image previews and offline retry.
+Future<List<CrossFile>> buildCrossFilesFromClipboardPayload(
+  ChatClipboardPayload payload, {
+  Directory? imageStorageDirOverride,
+}) async {
+  if (payload.hasFiles) {
+    final result = <CrossFile>[];
+    for (final path in payload.filePaths) {
+      final file = File(path);
+      if (file.existsSync()) {
+        result.add(await CrossFileConverters.convertFile(file));
+      }
+    }
+    return result;
+  }
+
+  if (payload.hasImage) {
+    final savedFile = await persistTransientImageBytes(
+      bytes: payload.imageBytes!,
+      fileName: payload.imageFileName ?? _buildTimestampImageName('png'),
+      subFolder: 'clipboard_images',
+      storageDirOverride: imageStorageDirOverride,
+    );
+    return [
+      CrossFile(
+        name: p.basename(savedFile.path),
+        fileType: FileType.image,
+        size: payload.imageBytes!.length,
+        thumbnail: null,
+        asset: null,
+        path: savedFile.path,
+        bytes: null,
+        lastModified: DateTime.now().toUtc().toIso8601String(),
+        lastAccessed: null,
+      ),
+    ];
+  }
+
+  return const [];
+}
+
+/// Saves transient in-memory image bytes (e.g. screenshot or browser-dropped image)
+/// into persistent app storage so chat records can reference a durable local absolute path.
+Future<File> persistTransientImageBytes({
+  required Uint8List bytes,
+  required String fileName,
+  required String subFolder,
+  Directory? storageDirOverride,
+}) async {
+  Directory baseDir;
+  if (storageDirOverride != null) {
+    baseDir = storageDirOverride;
+  } else {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      baseDir = Directory(p.join(supportDir.path, 'chat_history', subFolder));
+    } catch (_) {
+      baseDir = Directory(p.join(Directory.systemTemp.path, 'localsend_chat', subFolder));
+    }
+  }
+
+  await baseDir.create(recursive: true);
+  final safeName = fileName.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
+  var target = File(p.join(baseDir.path, safeName));
+  if (target.existsSync()) {
+    final stem = p.basenameWithoutExtension(safeName);
+    final ext = p.extension(safeName);
+    target = File(p.join(baseDir.path, '${stem}_${DateTime.now().millisecondsSinceEpoch}$ext'));
+  }
+  await target.writeAsBytes(bytes, flush: true);
+  return target;
+}
+
+Future<({Uint8List bytes, String fileName})> _normalizeClipboardImage(Uint8List rawImage) async {
+  Uint8List imageBytes = rawImage;
+  String ext = determineImageType(rawImage);
+
+  // On Windows, clipboard screenshots are often BMP; convert to PNG for smaller size & universal compatibility.
+  if (ext == 'bmp') {
+    try {
+      imageBytes = await convertBmpToPng(rawImage);
+      ext = 'png';
+    } catch (e) {
+      _logger.fine('BMP to PNG conversion skipped: $e');
+    }
+  }
+
+  return (
+    bytes: imageBytes,
+    fileName: _buildTimestampImageName(ext),
+  );
+}
+
+String _buildTimestampImageName(String extension) {
+  final now = DateTime.now();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return 'clipboard_${now.year}-${two(now.month)}-${two(now.day)}_${two(now.hour)}-${two(now.minute)}-${two(now.second)}.$extension';
+}

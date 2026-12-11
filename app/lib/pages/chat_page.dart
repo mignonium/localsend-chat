@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:collection/collection.dart';
 import 'package:desktop_drop/desktop_drop.dart';
@@ -7,6 +7,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/model/chat/local_self_device.dart';
@@ -16,17 +17,19 @@ import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
+import 'package:localsend_app/util/chat_clipboard_helper.dart';
+import 'package:localsend_app/util/chat_drop_helper.dart';
 import 'package:localsend_app/util/chat_search_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/ui/asset_picker_translated_text_delegate.dart';
+import 'package:localsend_app/widget/chat/chat_clipboard_preview_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_filter_bar.dart';
 import 'package:localsend_app/widget/chat/chat_invalid_files_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_message_bubble.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:pasteboard/pasteboard.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
@@ -393,11 +396,94 @@ class _ChatPageState extends State<ChatPage> with Refena {
     }
   }
 
-  Future<void> _pasteFromClipboard() async {
+  /// Smart `Ctrl+V` / `Cmd+V` handler inside the input field:
+  /// - If clipboard holds a screenshot image or local files -> shows frosted preview dialog for one-click send.
+  /// - Otherwise -> inserts plain text at the current cursor selection cleanly.
+  Future<void> _handleSmartPaste({required String peerTitle, required bool isSelf}) async {
+    final mediaPayload = await readSystemClipboard(mediaOnly: true);
+    if (mediaPayload.hasMediaOrFiles) {
+      if (!mounted) return;
+      final confirmed = await showClipboardPastePreviewDialog(
+        context: context,
+        payload: mediaPayload,
+        targetTitle: peerTitle,
+        isSelf: isSelf,
+      );
+      if (confirmed != true || !mounted) return;
+      final files = await buildCrossFilesFromClipboardPayload(mediaPayload);
+      if (files.isNotEmpty) {
+        await _sendPickedFiles(files);
+      }
+      return;
+    }
+
+    // Standard plain-text paste preserving selection & cursor offset.
     final textData = await Clipboard.getData(Clipboard.kTextPlain);
-    if (textData?.text != null && textData!.text!.trim().isNotEmpty) {
+    final pastedText = textData?.text;
+    if (pastedText == null || pastedText.isEmpty || !mounted) {
+      return;
+    }
+    final value = _inputController.value;
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    final nextText = value.text.replaceRange(start, end, pastedText);
+    _inputController.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: start + pastedText.length),
+    );
+  }
+
+  /// One-tap clipboard send button on the floating bottom bar:
+  /// Reads current system clipboard (text, URL, screenshot image, or files) and sends immediately.
+  Future<void> _sendClipboardImmediately() async {
+    final payload = await readSystemClipboard(mediaOnly: false);
+    if (!mounted) return;
+
+    if (payload.isEmpty) {
+      _showToast('剪贴板暂无可发送的文本、图片或文件');
+      return;
+    }
+
+    if (payload.hasMediaOrFiles) {
+      final files = await buildCrossFilesFromClipboardPayload(payload);
+      if (files.isNotEmpty) {
+        await _sendPickedFiles(files);
+        return;
+      }
+    }
+
+    if (payload.hasText) {
+      final nearbyDevices = ref.read(nearbyDevicesProvider).allDevices;
+      final chatState = ref.read(chatProvider);
+      final fallbackDevice = _resolveTargetDevice(nearbyDevices, chatState);
+
+      await ref
+          .notifier(offlineQueueProvider)
+          .sendTextMessage(
+            peerFingerprint: widget.peerFingerprint,
+            text: payload.text!,
+            fallbackDevice: fallbackDevice,
+          );
+      unawaited(_scrollToBottom());
+    }
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final payload = await readSystemClipboard(mediaOnly: false);
+    if (!mounted) return;
+
+    if (payload.hasMediaOrFiles) {
+      final files = await buildCrossFilesFromClipboardPayload(payload);
+      if (files.isNotEmpty) {
+        await _sendPickedFiles(files);
+        return;
+      }
+    }
+
+    if (payload.hasText) {
       final current = _inputController.text;
-      final next = current.isEmpty ? textData.text! : '$current${textData.text!}';
+      final next = current.isEmpty ? payload.text! : '$current${payload.text!}';
       _inputController.value = TextEditingValue(
         text: next,
         selection: TextSelection.collapsed(offset: next.length),
@@ -406,22 +492,38 @@ class _ChatPageState extends State<ChatPage> with Refena {
       return;
     }
 
-    final files = await Pasteboard.files();
-    if (files.isNotEmpty) {
-      final converted = <CrossFile>[];
-      for (final filePath in files) {
-        if (File(filePath).existsSync()) {
-          converted.add(await CrossFileConverters.convertFile(File(filePath)));
-        }
-      }
-      if (converted.isNotEmpty) {
-        await _sendPickedFiles(converted);
-        return;
-      }
+    _showToast('剪贴板暂无可粘贴的文本、图片或文件');
+  }
+
+  Future<void> _handleDroppedItems(List<XFile> droppedItems) async {
+    if (droppedItems.isEmpty) return;
+
+    final resolved = await resolveDroppedItems(droppedItems);
+    if (!mounted) return;
+
+    if (resolved.isEmpty) {
+      _showToast('拖入的内容中没有可发送的文件或图片');
+      return;
     }
 
-    if (mounted) {
-      _showToast('剪贴板暂无可粘贴的文本或文件');
+    if (resolved.files.isNotEmpty) {
+      await _sendPickedFiles(resolved.files);
+    }
+
+    if (resolved.linkUrls.isNotEmpty) {
+      final nearbyDevices = ref.read(nearbyDevicesProvider).allDevices;
+      final chatState = ref.read(chatProvider);
+      final fallbackDevice = _resolveTargetDevice(nearbyDevices, chatState);
+      for (final url in resolved.linkUrls) {
+        await ref
+            .notifier(offlineQueueProvider)
+            .sendTextMessage(
+              peerFingerprint: widget.peerFingerprint,
+              text: url,
+              fallbackDevice: fallbackDevice,
+            );
+      }
+      unawaited(_scrollToBottom());
     }
   }
 
@@ -587,23 +689,12 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final headerTotalHeight = topInset + headerContentHeight + segmentedBarHeight + searchBarHeight + pinnedBannerHeight;
     final listBottomPadding = (_pendingAttachments.isNotEmpty ? 132.0 : 90.0) + bottomInset;
 
-    return DropTarget(
-      onDragEntered: (_) => setState(() => _isDraggingFiles = true),
-      onDragExited: (_) => setState(() => _isDraggingFiles = false),
-      onDragDone: (details) async {
-        setState(() => _isDraggingFiles = false);
-        final droppedFiles = details.files.where((f) => !Directory(f.path).existsSync()).toList();
-        if (droppedFiles.isEmpty) return;
-        final converted = <CrossFile>[];
-        for (final xFile in droppedFiles) {
-          converted.add(await CrossFileConverters.convertXFile(xFile));
-        }
-        await _sendPickedFiles(converted);
-      },
-      child: Scaffold(
-        backgroundColor: chatTheme.scaffoldBackground,
-        body: Stack(
-          children: [
+    final isDesktop = checkPlatformIsDesktop();
+
+    final scaffold = Scaffold(
+      backgroundColor: chatTheme.scaffoldBackground,
+      body: Stack(
+        children: [
             // 1. Scrollable message timeline (scrolls behind frosted top & bottom bars)
             Positioned.fill(
               child: allMessages.isEmpty
@@ -928,58 +1019,90 @@ class _ChatPageState extends State<ChatPage> with Refena {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          // Left "+" attachment button
+                          // Left "+" attachment button & minimalist one-tap clipboard send button
                           Padding(
                             padding: const EdgeInsets.only(bottom: 2),
-                            child: Tooltip(
-                              message: '添加文件或图片',
-                              child: Material(
-                                color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.10) : Colors.black.withValues(alpha: 0.06),
-                                shape: const CircleBorder(),
-                                clipBehavior: Clip.antiAlias,
-                                child: InkWell(
-                                  onTap: () => unawaited(_showAttachmentSheet()),
-                                  child: SizedBox(
-                                    width: 34,
-                                    height: 34,
-                                    child: Icon(LucideIcons.plus, size: 19, color: chatTheme.primaryText),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Tooltip(
+                                  message: '添加文件或图片',
+                                  child: Material(
+                                    color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.10) : Colors.black.withValues(alpha: 0.06),
+                                    shape: const CircleBorder(),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      onTap: () => unawaited(_showAttachmentSheet()),
+                                      child: SizedBox(
+                                        width: 34,
+                                        height: 34,
+                                        child: Icon(LucideIcons.plus, size: 19, color: chatTheme.primaryText),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
+                                const SizedBox(width: 5),
+                                Tooltip(
+                                  message: '一键发送剪贴板内容',
+                                  child: Material(
+                                    color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.10) : Colors.black.withValues(alpha: 0.06),
+                                    shape: const CircleBorder(),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      onTap: () => unawaited(_sendClipboardImmediately()),
+                                      child: SizedBox(
+                                        width: 34,
+                                        height: 34,
+                                        child: Icon(LucideIcons.clipboard, size: 16, color: chatTheme.primaryText),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                           const SizedBox(width: 6),
-                          // Center borderless input field
+                          // Center borderless input field with Ctrl+V / Cmd+V screenshot & file paste support
                           Expanded(
-                            child: TextField(
-                              controller: _inputController,
-                              focusNode: _inputFocusNode,
-                              minLines: 1,
-                              maxLines: 5,
-                              textInputAction: checkPlatformIsDesktop() ? TextInputAction.newline : TextInputAction.send,
-                              onSubmitted: checkPlatformIsDesktop() ? null : (_) => unawaited(_handleSend()),
-                              style: TextStyle(
-                                fontSize: 15,
-                                color: chatTheme.primaryText,
-                                height: 1.35,
-                              ),
-                              cursorColor: chatTheme.accentBlue,
-                              decoration: InputDecoration(
-                                hintText: isSelf
-                                    ? '记录备忘、链接或拖入文件...'
-                                    : (isOnline ? '发送消息或粘贴链接...' : '对方离线，消息将自动待发...'),
-                                hintStyle: TextStyle(
-                                  fontSize: 15,
-                                  color: chatTheme.timestampText,
+                            child: Actions(
+                              actions: <Type, Action<Intent>>{
+                                PasteTextIntent: CallbackAction<PasteTextIntent>(
+                                  onInvoke: (_) {
+                                    unawaited(_handleSmartPaste(peerTitle: peerTitle, isSelf: isSelf));
+                                    return null;
+                                  },
                                 ),
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                disabledBorder: InputBorder.none,
-                                filled: false,
-                                fillColor: Colors.transparent,
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                              },
+                              child: TextField(
+                                controller: _inputController,
+                                focusNode: _inputFocusNode,
+                                minLines: 1,
+                                maxLines: 5,
+                                textInputAction: isDesktop ? TextInputAction.newline : TextInputAction.send,
+                                onSubmitted: isDesktop ? null : (_) => unawaited(_handleSend()),
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: chatTheme.primaryText,
+                                  height: 1.35,
+                                ),
+                                cursorColor: chatTheme.accentBlue,
+                                decoration: InputDecoration(
+                                  hintText: isSelf
+                                      ? '记录备忘、粘贴截图或拖入文件...'
+                                      : (isOnline ? '发送消息、粘贴截图或拖入文件...' : '对方离线，消息将自动待发...'),
+                                  hintStyle: TextStyle(
+                                    fontSize: 15,
+                                    color: chatTheme.timestampText,
+                                  ),
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  disabledBorder: InputBorder.none,
+                                  filled: false,
+                                  fillColor: Colors.transparent,
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                                ),
                               ),
                             ),
                           ),
@@ -1000,39 +1123,73 @@ class _ChatPageState extends State<ChatPage> with Refena {
               ),
             ),
 
-            // 4. Desktop drag-and-drop translucent overlay
-            if (_isDraggingFiles)
+            // 4. Full-screen macOS frosted glass drag-in overlay (desktop only)
+            if (isDesktop && _isDraggingFiles)
               Positioned.fill(
                 child: IgnorePointer(
-                  child: Container(
-                    color: chatTheme.accentBlue.withValues(alpha: 0.12),
-                    alignment: Alignment.center,
-                    child: ChatGlassContainer(
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(color: chatTheme.accentBlue, width: 1.5),
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.paperclip, size: 20, color: chatTheme.accentBlue),
-                          const SizedBox(width: 10),
-                          Text(
-                            isSelf ? '松开即可保存到本地备忘' : '松开即可发送到 $peerTitle',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: chatTheme.primaryText,
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                    child: Container(
+                      color: chatTheme.isDark ? const Color(0x991C1C1E) : Colors.white.withValues(alpha: 0.58),
+                      alignment: Alignment.center,
+                      child: ChatGlassContainer(
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: chatTheme.accentBlue.withValues(alpha: 0.75), width: 1.5),
+                        boxShadow: chatTheme.floatingBarShadow,
+                        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                color: chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.24 : 0.14),
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(LucideIcons.paperclip, size: 24, color: chatTheme.accentBlue),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 12),
+                            Text(
+                              isSelf ? '松手即可保存到本地备忘' : '松手即可发送到 $peerTitle',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: chatTheme.primaryText,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '支持文件、文件夹及浏览器图片',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: chatTheme.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ).animate().fadeIn(duration: 150.ms, curve: Curves.easeOut),
               ),
           ],
         ),
-      ),
+      );
+
+    if (!isDesktop) {
+      return scaffold;
+    }
+
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _isDraggingFiles = true),
+      onDragExited: (_) => setState(() => _isDraggingFiles = false),
+      onDragDone: (details) async {
+        setState(() => _isDraggingFiles = false);
+        await _handleDroppedItems(details.files);
+      },
+      child: scaffold,
     );
   }
 }
