@@ -57,12 +57,16 @@ class ChatPage extends StatefulWidget {
   /// seamlessly covers both the sidebar and chat pane with zero seams.
   final bool showWallpaper;
 
+  /// Optional callback invoked when an offline/stale peer is merged into a matching online peer.
+  final ValueChanged<Device>? onMergedToPeer;
+
   const ChatPage({
     required this.peerFingerprint,
     this.initialDevice,
     this.initialFiles = const [],
     this.embedded = false,
     this.showWallpaper = true,
+    this.onMergedToPeer,
     super.key,
   });
 
@@ -751,6 +755,39 @@ class _ChatPageState extends State<ChatPage> with Refena {
     }
   }
 
+  Future<void> _mergeIntoOnlinePeer(Device targetOnline) async {
+    final oldFingerprint = widget.peerFingerprint;
+    if (oldFingerprint == targetOnline.fingerprint) return;
+
+    await ref
+        .redux(chatProvider)
+        .dispatchAsync(
+          MergeChatPeerAction(
+            fromFingerprint: oldFingerprint,
+            toFingerprint: targetOnline.fingerprint,
+          ),
+        );
+
+    unawaited(ref.notifier(offlineQueueProvider).onDeviceOnline(targetOnline));
+
+    if (!mounted) return;
+    _showToast('已合并到「${targetOnline.alias}」，待发消息将自动发出');
+    if (widget.onMergedToPeer != null) {
+      widget.onMergedToPeer!(targetOnline);
+    } else {
+      unawaited(
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => ChatPage(
+              peerFingerprint: targetOnline.fingerprint,
+              initialDevice: targetOnline,
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
   void _showToast(String message) {
     if (!mounted) return;
     final chatTheme = ChatThemeData.of(context);
@@ -776,7 +813,8 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final accentColor = activePreset.accentColor(isDark);
     final sentBubbleColors = activePreset.sentBubbleColors(isDark);
     final chatState = ref.watch(chatProvider);
-    final onlineDevice = ref.watch(nearbyDevicesProvider.select((s) => s.allDevices[widget.peerFingerprint]));
+    final allOnlineDevices = ref.watch(nearbyDevicesProvider.select((s) => s.allDevices));
+    final onlineDevice = allOnlineDevices[widget.peerFingerprint];
     final favoriteEntry = ref.watch(
       favoritesProvider.select((list) => list.firstWhereOrNull((f) => f.fingerprint == widget.peerFingerprint)),
     );
@@ -790,6 +828,18 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final peerTitle = isSelf ? localSelfAlias : (favoriteEntry?.alias ?? peerDevice.alias);
     _latestPeerTitle = peerTitle;
     _latestIsSelf = isSelf;
+
+    // Detect if a reinstalled/updated peer with the same name is currently online under a new certificate fingerprint.
+    Device? matchingOnlinePeer;
+    if (!isSelf && !isOnline) {
+      final normalizedTitle = peerTitle.trim().toLowerCase();
+      final normalizedAlias = peerDevice.alias.trim().toLowerCase();
+      matchingOnlinePeer = allOnlineDevices.values.firstWhereOrNull((d) {
+        if (d.fingerprint == widget.peerFingerprint || d.fingerprint.isEmpty) return false;
+        final candidateAlias = d.alias.trim().toLowerCase();
+        return candidateAlias == normalizedTitle || candidateAlias == normalizedAlias;
+      });
+    }
 
     // Check if files are currently being silently received from this peer (only watch transfer ticks when active).
     double? activeReceiveProgress;
@@ -836,7 +886,8 @@ class _ChatPageState extends State<ChatPage> with Refena {
     const segmentedBarHeight = 42.0;
     final searchBarHeight = _searchExpanded ? 44.0 : 0.0;
     final pinnedBannerHeight = pinnedMessages.isNotEmpty ? 50.0 : 0.0;
-    final headerTotalHeight = topInset + headerPillHeight + segmentedBarHeight + searchBarHeight + pinnedBannerHeight;
+    final mergeBannerHeight = matchingOnlinePeer != null ? 62.0 : 0.0;
+    final headerTotalHeight = topInset + headerPillHeight + segmentedBarHeight + searchBarHeight + pinnedBannerHeight + mergeBannerHeight;
     final listBottomPadding = (_pendingAttachments.isNotEmpty ? 132.0 : 94.0) + bottomInset;
 
     final isDesktop = checkPlatformIsDesktop();
@@ -1222,6 +1273,61 @@ class _ChatPageState extends State<ChatPage> with Refena {
                                     ),
                               );
                             },
+                          ),
+                        ),
+                      ),
+                    if (matchingOnlinePeer != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: ChatGlassContainer(
+                          enableBlur: false,
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: chatTheme.cardShadow,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Row(
+                            children: [
+                              Icon(LucideIcons.gitMerge, size: 16, color: chatTheme.onlineGreen),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '检测到同名在线设备「${matchingOnlinePeer.alias}」',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: chatTheme.primaryText,
+                                      ),
+                                    ),
+                                    Text(
+                                      pendingCount > 0 ? '点右侧按钮合并历史记录，并立即发出 $pendingCount 条待发消息' : '可能是重装更新了证书，点右侧按钮合并记录',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11, color: chatTheme.secondaryText),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: accentColor,
+                                  foregroundColor: Colors.white,
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                                ),
+                                onPressed: () => unawaited(_mergeIntoOnlinePeer(matchingOnlinePeer!)),
+                                child: Text(
+                                  pendingCount > 0 ? '合并并发送' : '一键合并',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

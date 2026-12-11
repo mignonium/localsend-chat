@@ -324,6 +324,23 @@ class _ChatThemesPageState extends State<ChatThemesPage> with Refena {
                       ),
                   ],
                 ),
+                const Divider(height: 24),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  activeTrackColor: activePreset.accentColor(isDark),
+                  title: Text(
+                    '后台常驻保持在线（联网即收）',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: chatTheme.primaryText),
+                  ),
+                  subtitle: Text(
+                    '手机切到后台/锁屏时通过前台常驻服务保持 Wi-Fi 与接收端口在线（小米/澎湃 OS 建议在系统省电策略中设为“无限制”）；电脑端关闭窗口后最小化托盘即可后台常驻。',
+                    style: TextStyle(fontSize: 12, color: chatTheme.secondaryText, height: 1.35),
+                  ),
+                  value: appearance.backgroundKeepAlive,
+                  onChanged: (enabled) {
+                    unawaited(ref.redux(chatAppearanceProvider).dispatchAsync(SetBackgroundKeepAliveAction(enabled)));
+                  },
+                ),
               ],
             ),
           ),

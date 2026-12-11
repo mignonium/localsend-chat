@@ -507,6 +507,89 @@ class ClearPeerChatHistoryAction extends AsyncReduxAction<ChatService, ChatState
   }
 }
 
+/// Completely removes an offline historical peer and its chat history (e.g. stale entry after app reinstall).
+class DeleteOfflinePeerAction extends AsyncReduxAction<ChatService, ChatState> {
+  final String peerFingerprint;
+
+  DeleteOfflinePeerAction(this.peerFingerprint);
+
+  @override
+  Future<ChatState> reduce() async {
+    if (isLocalSelfFingerprint(peerFingerprint)) {
+      return state;
+    }
+    final nextByPeer = <String, List<ChatMessage>>{...state.messagesByPeer}..remove(peerFingerprint);
+    final nextPeers = <String, ChatPeerInfo>{...state.peers}..remove(peerFingerprint);
+    final nextUnread = <String, int>{...state.unreadByPeer}..remove(peerFingerprint);
+    await notifier._repository.deletePeerMessages(peerFingerprint);
+    await notifier._repository.savePeers(nextPeers);
+    return state.copyWith(
+      messagesByPeer: Map<String, List<ChatMessage>>.unmodifiable(nextByPeer),
+      peers: Map<String, ChatPeerInfo>.unmodifiable(nextPeers),
+      unreadByPeer: Map<String, int>.unmodifiable(nextUnread),
+    );
+  }
+}
+
+/// Merges all messages (including `pending_offline` items) from [fromFingerprint] into
+/// [toFingerprint] and removes the stale [fromFingerprint] entry.
+/// Ideal when a peer device reinstalled LocalSend and obtained a new TLS certificate fingerprint.
+class MergeChatPeerAction extends AsyncReduxAction<ChatService, ChatState> {
+  final String fromFingerprint;
+  final String toFingerprint;
+
+  MergeChatPeerAction({
+    required this.fromFingerprint,
+    required this.toFingerprint,
+  });
+
+  @override
+  Future<ChatState> reduce() async {
+    if (fromFingerprint.isEmpty ||
+        toFingerprint.isEmpty ||
+        fromFingerprint == toFingerprint ||
+        isLocalSelfFingerprint(fromFingerprint) ||
+        isLocalSelfFingerprint(toFingerprint)) {
+      return state;
+    }
+
+    final oldMessages = state.messagesByPeer[fromFingerprint] ?? const <ChatMessage>[];
+    final targetMessages = state.messagesByPeer[toFingerprint] ?? const <ChatMessage>[];
+
+    final byId = <String, ChatMessage>{};
+    for (final m in targetMessages) {
+      byId[m.id] = m;
+    }
+    for (final m in oldMessages) {
+      byId[m.id] = m.copyWith(peerFingerprint: toFingerprint);
+    }
+    final mergedList = byId.values.toList()..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    final immutableMerged = List<ChatMessage>.unmodifiable(mergedList);
+
+    final nextByPeer = <String, List<ChatMessage>>{...state.messagesByPeer}
+      ..remove(fromFingerprint)
+      ..[toFingerprint] = immutableMerged;
+
+    final nextPeers = <String, ChatPeerInfo>{...state.peers}..remove(fromFingerprint);
+    final existingTarget = nextPeers[toFingerprint];
+    if (existingTarget != null && immutableMerged.isNotEmpty) {
+      nextPeers[toFingerprint] = existingTarget.copyWith(lastMessageAt: immutableMerged.last.timestamp);
+    }
+
+    final nextUnread = <String, int>{...state.unreadByPeer}..remove(fromFingerprint);
+
+    await notifier._repository.savePeerMessages(toFingerprint, immutableMerged);
+    await notifier._repository.deletePeerMessages(fromFingerprint);
+    await notifier._repository.savePeers(nextPeers);
+
+    return state.copyWith(
+      messagesByPeer: Map<String, List<ChatMessage>>.unmodifiable(nextByPeer),
+      peers: Map<String, ChatPeerInfo>.unmodifiable(nextPeers),
+      unreadByPeer: Map<String, int>.unmodifiable(nextUnread),
+    );
+  }
+}
+
 /// One-click cleanup of chat records whose referenced local files no longer exist on disk.
 ///
 /// If [peerFingerprint] is provided, only that conversation is cleaned; otherwise every conversation is scanned.

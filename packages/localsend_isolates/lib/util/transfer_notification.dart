@@ -14,11 +14,32 @@ class TransferNotification {
 
   static final _transfers = <String, _Transfer>{};
   static NotificationStrings? _strings;
+  static bool _keepAlive = false;
+
+  static const _keepAliveTitle = 'LocalSend 后台在线';
+  static const _keepAliveText = '局域网联网即可静默收发文件';
 
   /// Injects the translated strings. Must be called before the first transfer starts.
   /// The locale is pinned on app start, so one call is enough.
   static void init(NotificationStrings strings) {
     _strings = strings;
+  }
+
+  /// Keeps the Android foreground service (with WakeLock + WifiLock) continuously alive
+  /// while idle so the LAN server stays reachable in the background / screen-off state.
+  static void setKeepAlive(bool enabled) {
+    _keepAlive = enabled;
+    if (enabled) {
+      if (_transfers.isEmpty) {
+        ForegroundService.start(
+          channelName: _strings?.titleReceiving ?? _keepAliveTitle,
+          title: _keepAliveTitle,
+          text: _keepAliveText,
+        );
+      }
+    } else if (_transfers.isEmpty) {
+      ForegroundService.stop();
+    }
   }
 
   /// Whether [update] would reach the notification, so that callers can skip summing up the
@@ -42,11 +63,15 @@ class TransferNotification {
     _transfers[sessionId] = _Transfer(receiving: receiving);
 
     if (isFirst) {
-      ForegroundService.start(
-        channelName: _requiredStrings.titleReceiving,
-        title: _title(),
-        text: _text(),
-      );
+      if (ForegroundService.isRunning) {
+        ForegroundService.updateNotification(title: _title(), text: _text());
+      } else {
+        ForegroundService.start(
+          channelName: _requiredStrings.titleReceiving,
+          title: _title(),
+          text: _text(),
+        );
+      }
     }
   }
 
@@ -78,7 +103,11 @@ class TransferNotification {
     }
 
     if (_transfers.isEmpty) {
-      ForegroundService.stop();
+      if (_keepAlive) {
+        ForegroundService.updateNotification(title: _keepAliveTitle, text: _keepAliveText);
+      } else {
+        ForegroundService.stop();
+      }
     } else {
       ForegroundService.updateNotification(title: _title(), text: _text());
     }

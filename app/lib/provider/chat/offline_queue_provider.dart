@@ -7,6 +7,7 @@ import 'package:localsend_app/model/chat/local_self_device.dart';
 import 'package:localsend_app/model/cross_file.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
+import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/network/send_provider.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_isolates/model/device.dart';
@@ -29,9 +30,67 @@ final offlineQueueProvider = NotifierProvider<OfflineQueueNotifier, Set<String>>
 class OfflineQueueNotifier extends Notifier<Set<String>> {
   final Set<String> _activeFlushes = {};
   final Set<String> _pendingReflush = {};
+  Timer? _retryHeartbeatTimer;
 
   @override
   Set<String> init() => const {};
+
+  @override
+  void dispose() {
+    _retryHeartbeatTimer?.cancel();
+    _retryHeartbeatTimer = null;
+    super.dispose();
+  }
+
+  /// Ensures a lightweight 12-second heartbeat runs while any `pending_offline` message exists,
+  /// re-probing LAN devices and automatically flushing queues even if a peer wakes up on the same IP.
+  /// Automatically stops when all pending queues are empty.
+  void ensureRetryHeartbeat() {
+    final hasAnyPending = _hasAnyPendingOfflineMessages();
+    if (!hasAnyPending) {
+      _retryHeartbeatTimer?.cancel();
+      _retryHeartbeatTimer = null;
+      return;
+    }
+    if (_retryHeartbeatTimer != null) {
+      return;
+    }
+    _retryHeartbeatTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      unawaited(_runHeartbeatTick());
+    });
+  }
+
+  bool _hasAnyPendingOfflineMessages() {
+    final byPeer = ref.read(chatProvider).messagesByPeer;
+    for (final list in byPeer.values) {
+      if (list.any((m) => m.status == ChatMessageStatus.pendingOffline)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _runHeartbeatTick() async {
+    if (!_hasAnyPendingOfflineMessages()) {
+      _retryHeartbeatTimer?.cancel();
+      _retryHeartbeatTimer = null;
+      return;
+    }
+
+    // Trigger lightweight LAN refresh so newly woken peers are discovered automatically.
+    try {
+      await ref.global.dispatchAsync(StartSmartScan());
+    } catch (_) {}
+
+    // Also try flushing any peer that is already known in nearbyDevicesProvider (e.g. woke up on same IP).
+    final onlineMap = ref.read(nearbyDevicesProvider).allDevices;
+    final chatState = ref.read(chatProvider);
+    for (final entry in onlineMap.entries) {
+      if (chatState.pendingOfflineFor(entry.key).isNotEmpty) {
+        unawaited(onDeviceOnline(entry.value));
+      }
+    }
+  }
 
   /// Sends a text or link message to [peerFingerprint].
   ///
@@ -154,6 +213,7 @@ class OfflineQueueNotifier extends Notifier<Set<String>> {
           ),
         );
     _logger.info('Queued ${messages.length} offline message(s) for peer $peerFingerprint');
+    ensureRetryHeartbeat();
     return messages;
   }
 
@@ -322,6 +382,7 @@ class OfflineQueueNotifier extends Notifier<Set<String>> {
           unawaited(onDeviceOnline(refreshedDevice));
         }
       }
+      ensureRetryHeartbeat();
     }
   }
 }

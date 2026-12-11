@@ -8,6 +8,7 @@ import 'package:localsend_app/pages/receive_history_page.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
 import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
+import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -26,6 +27,7 @@ class ChatContactsSidebar extends StatefulWidget {
   final String? selectedPeerFingerprint;
   final ValueChanged<ChatPeerEntry> onSelectPeer;
   final ValueChanged<Device>? onConnectManualDevice;
+  final ValueChanged<String>? onDeletedPeer;
 
   /// When `true` (desktop split-view), renders as an official Telegram Web A floating rounded card
   /// over the full-bleed wallpaper instead of a rigid flush column.
@@ -35,6 +37,7 @@ class ChatContactsSidebar extends StatefulWidget {
     required this.selectedPeerFingerprint,
     required this.onSelectPeer,
     this.onConnectManualDevice,
+    this.onDeletedPeer,
     this.floatingCard = false,
     super.key,
   });
@@ -88,6 +91,107 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
     );
     if (device != null && mounted) {
       widget.onConnectManualDevice?.call(device);
+    }
+  }
+
+  Future<void> _showPeerContextSheet(ChatPeerEntry entry) async {
+    final chatTheme = ChatThemeData.of(context);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          child: Container(
+            decoration: BoxDecoration(
+              color: chatTheme.cardBackground,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: chatTheme.glassBorder, width: 0.6),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          entry.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: chatTheme.primaryText),
+                        ),
+                      ),
+                      Text(
+                        entry.isOnline ? '在线' : '离线',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: entry.isOnline ? chatTheme.onlineGreen : chatTheme.offlineAmber,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(LucideIcons.pencil, size: 18, color: chatTheme.primaryText),
+                  title: Text('修改设备备注名', style: TextStyle(fontSize: 14, color: chatTheme.primaryText)),
+                  onTap: () => Navigator.of(sheetCtx).pop('rename'),
+                ),
+                if (!entry.isOnline)
+                  ListTile(
+                    leading: Icon(LucideIcons.trash2, size: 18, color: chatTheme.failedRed),
+                    title: Text('删除该离线设备及记录', style: TextStyle(fontSize: 14, color: chatTheme.failedRed)),
+                    subtitle: Text(
+                      '清理重装 App 残留的旧设备，不会删除本地原始文件',
+                      style: TextStyle(fontSize: 11.5, color: chatTheme.secondaryText),
+                    ),
+                    onTap: () => Navigator.of(sheetCtx).pop('delete'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (!mounted || action == null) return;
+    if (action == 'rename') {
+      await showRenamePeerDialog(
+        context,
+        ref,
+        device: entry.device,
+        currentName: entry.displayName,
+      );
+    } else if (action == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogCtx) => AlertDialog(
+          backgroundColor: chatTheme.cardBackground,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text('删除离线设备', style: TextStyle(color: chatTheme.primaryText, fontSize: 17, fontWeight: FontWeight.w600)),
+          content: Text(
+            '确定移除离线设备「${entry.displayName}」及其聊天/待发记录吗？（本地已保存的原始文件不会被删除）',
+            style: TextStyle(color: chatTheme.secondaryText, fontSize: 14),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: Text('取消', style: TextStyle(color: chatTheme.secondaryText)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: Text('删除', style: TextStyle(color: chatTheme.failedRed, fontWeight: FontWeight.w600)),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted) {
+        await ref.redux(chatProvider).dispatchAsync(DeleteOfflinePeerAction(entry.device.fingerprint));
+        widget.onDeletedPeer?.call(entry.device.fingerprint);
+      }
     }
   }
 
@@ -430,16 +534,9 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
                     accentColor: accent,
                     sentGradient: sentGradient,
                     onTap: () => widget.onSelectPeer(entry),
-                    onRename: entry.isSelf
+                    onContextAction: entry.isSelf
                         ? null
-                        : () => unawaited(
-                            showRenamePeerDialog(
-                              context,
-                              ref,
-                              device: entry.device,
-                              currentName: entry.displayName,
-                            ),
-                          ),
+                        : () => unawaited(_showPeerContextSheet(entry)),
                   );
                 },
               ),
@@ -457,7 +554,7 @@ class _TelegramContactRow extends StatelessWidget {
   final Color accentColor;
   final List<Color> sentGradient;
   final VoidCallback onTap;
-  final VoidCallback? onRename;
+  final VoidCallback? onContextAction;
 
   const _TelegramContactRow({
     required this.entry,
@@ -465,7 +562,7 @@ class _TelegramContactRow extends StatelessWidget {
     required this.accentColor,
     required this.sentGradient,
     required this.onTap,
-    this.onRename,
+    this.onContextAction,
   });
 
   @override
@@ -500,8 +597,8 @@ class _TelegramContactRow extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          onLongPress: onRename,
-          onSecondaryTap: onRename,
+          onLongPress: onContextAction,
+          onSecondaryTap: onContextAction,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
             child: Row(

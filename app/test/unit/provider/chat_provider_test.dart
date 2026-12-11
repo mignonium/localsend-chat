@@ -14,6 +14,7 @@ import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/link_preview_fetcher.dart';
 import 'package:localsend_isolates/isolate.dart';
+import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
 import 'package:mockito/mockito.dart';
 import 'package:path/path.dart' as p;
@@ -313,5 +314,118 @@ void main() {
     final restored = container2.read(chatAppearanceProvider);
     expect(restored.themeId, 'arctic');
     expect(restored.silentReceiveMode, ChatSilentReceiveMode.favoritesOnly);
+    expect(restored.backgroundKeepAlive, isTrue);
+
+    await container2.redux(chatAppearanceProvider).dispatchAsync(SetBackgroundKeepAliveAction(false));
+    expect(container2.read(chatAppearanceProvider).backgroundKeepAlive, isFalse);
+
+    final container3 = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(repo),
+      ],
+    );
+    await container3.redux(chatAppearanceProvider).dispatchAsync(LoadChatAppearanceAction());
+    expect(container3.read(chatAppearanceProvider).backgroundKeepAlive, isFalse);
+  });
+
+  test('MergeChatPeerAction migrates history & pending messages and removes stale peer', () async {
+    final container = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(ChatStorageRepository.inMemory()),
+      ],
+    );
+
+    const oldFp = 'phone-old-cert';
+    const newFp = 'phone-new-cert';
+
+    await container.redux(chatProvider).dispatchAsync(
+      UpsertChatPeerAction(
+        ChatPeerInfo(
+          peerFingerprint: oldFp,
+          alias: 'phone',
+          version: '2.1',
+          deviceModel: 'Xiaomi',
+          deviceType: DeviceType.mobile,
+          lastSeenAt: DateTime.utc(2026, 6, 14, 10, 0),
+        ),
+      ),
+    );
+    await container.redux(chatProvider).dispatchAsync(
+      AddChatMessageAction(
+        ChatMessage(
+          id: 'pending-1',
+          peerFingerprint: oldFp,
+          direction: ChatDirection.sent,
+          type: ChatMessageType.text,
+          content: ['待发消息'],
+          timestamp: DateTime.utc(2026, 6, 14, 10, 5),
+          status: ChatMessageStatus.pendingOffline,
+        ),
+      ),
+    );
+    await container.redux(chatProvider).dispatchAsync(
+      AddChatMessageAction(
+        ChatMessage(
+          id: 'new-1',
+          peerFingerprint: newFp,
+          direction: ChatDirection.received,
+          type: ChatMessageType.text,
+          content: ['新证书消息'],
+          timestamp: DateTime.utc(2026, 6, 14, 10, 10),
+          status: ChatMessageStatus.success,
+        ),
+      ),
+    );
+
+    await container.redux(chatProvider).dispatchAsync(
+      MergeChatPeerAction(fromFingerprint: oldFp, toFingerprint: newFp),
+    );
+
+    final state = container.read(chatProvider);
+    expect(state.peers.containsKey(oldFp), isFalse);
+    expect(state.messagesFor(oldFp), isEmpty);
+    final merged = state.messagesFor(newFp);
+    expect(merged.map((m) => m.id).toList(), ['pending-1', 'new-1']);
+    expect(merged.first.peerFingerprint, newFp);
+    expect(merged.first.status, ChatMessageStatus.pendingOffline);
+  });
+
+  test('DeleteOfflinePeerAction removes stale peer and its messages without touching local_self', () async {
+    final container = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(ChatStorageRepository.inMemory()),
+      ],
+    );
+
+    const staleFp = 'stale-device-fp';
+    await container.redux(chatProvider).dispatchAsync(
+      UpsertChatPeerAction(
+        ChatPeerInfo(
+          peerFingerprint: staleFp,
+          alias: 'old phone',
+          version: '2.1',
+          deviceModel: 'Android',
+          deviceType: DeviceType.mobile,
+          lastSeenAt: DateTime.utc(2026, 6, 14, 10, 0),
+        ),
+      ),
+    );
+    await container.redux(chatProvider).dispatchAsync(
+      AddChatMessageAction(
+        ChatMessage(
+          id: 'm1',
+          peerFingerprint: staleFp,
+          direction: ChatDirection.sent,
+          type: ChatMessageType.text,
+          content: ['stale'],
+          timestamp: DateTime.utc(2026, 6, 14, 10, 1),
+          status: ChatMessageStatus.pendingOffline,
+        ),
+      ),
+    );
+
+    await container.redux(chatProvider).dispatchAsync(DeleteOfflinePeerAction(staleFp));
+    expect(container.read(chatProvider).peers.containsKey(staleFp), isFalse);
+    expect(container.read(chatProvider).messagesFor(staleFp), isEmpty);
   });
 }
