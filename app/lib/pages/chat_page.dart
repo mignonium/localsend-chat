@@ -1005,52 +1005,57 @@ class _ChatPageState extends State<ChatPage> with Refena {
                             message.isSent &&
                             (message.status == ChatMessageStatus.failed || message.status == ChatMessageStatus.pendingOffline);
 
-                        return ChatMessageItem(
-                          key: _keyForMessage(message.id),
-                          message: message,
-                          showTimestamp: showTimestamp,
-                          groupedWithPrevious: groupedWithPrevious,
-                          groupedWithNext: groupedWithNext,
-                          animateEntrance: shouldAnimate,
-                          isHighlighted: _highlightedMessageId == message.id,
-                          sentBubbleGradient: sentBubbleColors,
-                          onTogglePin: () {
-                            unawaited(
-                              ref
-                                  .redux(chatProvider)
-                                  .dispatchAsync(
-                                    TogglePinChatMessageAction(
-                                      peerFingerprint: widget.peerFingerprint,
-                                      messageId: message.id,
-                                    ),
-                                  ),
-                            );
-                          },
-                          onToggleFavorite: () {
-                            unawaited(
-                              ref
-                                  .redux(chatProvider)
-                                  .dispatchAsync(
-                                    ToggleFavoriteChatMessageAction(
-                                      peerFingerprint: widget.peerFingerprint,
-                                      messageId: message.id,
-                                    ),
-                                  ),
-                            );
-                          },
-                          onDelete: () {
-                            unawaited(
-                              ref
-                                  .redux(chatProvider)
-                                  .dispatchAsync(
-                                    RemoveChatMessageAction(
-                                      peerFingerprint: widget.peerFingerprint,
-                                      messageId: message.id,
-                                    ),
-                                  ),
-                            );
-                          },
-                          onRetry: canResend ? () => unawaited(_handleResendMessage(message)) : null,
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 920),
+                            child: ChatMessageItem(
+                              key: _keyForMessage(message.id),
+                              message: message,
+                              showTimestamp: showTimestamp,
+                              groupedWithPrevious: groupedWithPrevious,
+                              groupedWithNext: groupedWithNext,
+                              animateEntrance: shouldAnimate,
+                              isHighlighted: _highlightedMessageId == message.id,
+                              sentBubbleGradient: sentBubbleColors,
+                              onTogglePin: () {
+                                unawaited(
+                                  ref
+                                      .redux(chatProvider)
+                                      .dispatchAsync(
+                                        TogglePinChatMessageAction(
+                                          peerFingerprint: widget.peerFingerprint,
+                                          messageId: message.id,
+                                        ),
+                                      ),
+                                );
+                              },
+                              onToggleFavorite: () {
+                                unawaited(
+                                  ref
+                                      .redux(chatProvider)
+                                      .dispatchAsync(
+                                        ToggleFavoriteChatMessageAction(
+                                          peerFingerprint: widget.peerFingerprint,
+                                          messageId: message.id,
+                                        ),
+                                      ),
+                                );
+                              },
+                              onDelete: () {
+                                unawaited(
+                                  ref
+                                      .redux(chatProvider)
+                                      .dispatchAsync(
+                                        RemoveChatMessageAction(
+                                          peerFingerprint: widget.peerFingerprint,
+                                          messageId: message.id,
+                                        ),
+                                      ),
+                                );
+                              },
+                              onRetry: canResend ? () => unawaited(_handleResendMessage(message)) : null,
+                            ),
+                          ),
                         );
                       },
                     ),
@@ -1062,9 +1067,12 @@ class _ChatPageState extends State<ChatPage> with Refena {
               top: 0,
               left: 0,
               right: 0,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(10, topInset + 8, 10, 0),
-                child: Column(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 920),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(10, topInset + 8, 10, 0),
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Row(
@@ -1367,6 +1375,8 @@ class _ChatPageState extends State<ChatPage> with Refena {
                   ],
                 ),
               ),
+                ),
+              ),
             ),
 
             // 2.5 Floating Telegram scroll-to-bottom button
@@ -1399,14 +1409,17 @@ class _ChatPageState extends State<ChatPage> with Refena {
               left: 0,
               right: 0,
               bottom: 0,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  ChatThemeData.inputBarMargin,
-                  0,
-                  ChatThemeData.inputBarMargin,
-                  ChatThemeData.inputBarMargin + bottomInset,
-                ),
-                child: Column(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 920),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      ChatThemeData.inputBarMargin,
+                      0,
+                      ChatThemeData.inputBarMargin,
+                      ChatThemeData.inputBarMargin + bottomInset,
+                    ),
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (activeReceiveProgress != null)
@@ -1575,6 +1588,8 @@ class _ChatPageState extends State<ChatPage> with Refena {
                       ),
                     ),
                   ],
+                ),
+              ),
                 ),
               ),
             ),

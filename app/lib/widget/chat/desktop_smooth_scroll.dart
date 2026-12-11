@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// Returns the most natural scroll physics per platform:
 /// - Windows / Linux: crisp desktop [ClampingScrollPhysics] (no awkward mouse-wheel rubber-banding)
@@ -228,13 +227,21 @@ class _DesktopSmoothScrollState extends State<DesktopSmoothScroll> with SingleTi
 
   void _handlePointerMove(PointerMoveEvent event) {
     if (_autoScrollActive) {
-      setState(() => _pointerLocal = event.localPosition);
+      final prevCursor = _resolveCursor();
+      _pointerLocal = event.localPosition;
+      if (_resolveCursor() != prevCursor) {
+        setState(() {});
+      }
     }
   }
 
   void _handlePointerHover(PointerHoverEvent event) {
     if (_autoScrollActive) {
-      setState(() => _pointerLocal = event.localPosition);
+      final prevCursor = _resolveCursor();
+      _pointerLocal = event.localPosition;
+      if (_resolveCursor() != prevCursor) {
+        setState(() {});
+      }
     }
   }
 
@@ -268,8 +275,6 @@ class _DesktopSmoothScrollState extends State<DesktopSmoothScroll> with SingleTi
       return widget.child;
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerSignal: _handlePointerSignal,
@@ -279,43 +284,7 @@ class _DesktopSmoothScrollState extends State<DesktopSmoothScroll> with SingleTi
       onPointerUp: _handlePointerUp,
       child: MouseRegion(
         cursor: _resolveCursor(),
-        child: Stack(
-          children: [
-            widget.child,
-            if (_autoScrollActive && _anchorLocal != null)
-              Positioned(
-                left: _anchorLocal!.dx - 16,
-                top: _anchorLocal!.dy - 16,
-                child: IgnorePointer(
-                  child: Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xE6222834) : const Color(0xEBFFFFFF),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isDark ? Colors.white.withValues(alpha: 0.28) : Colors.black.withValues(alpha: 0.18),
-                        width: 1,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.18),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
-                        ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      LucideIcons.chevronsUpDown,
-                      size: 16,
-                      color: isDark ? Colors.white : const Color(0xFF1D1D1F),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
+        child: widget.child,
       ),
     );
   }

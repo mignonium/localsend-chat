@@ -12,6 +12,7 @@ import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/ui/dynamic_colors.dart';
+import 'package:localsend_app/widget/chat/desktop_frameless_shell.dart';
 import 'package:localsend_app/widget/tv_text_field_shortcuts.dart';
 import 'package:localsend_app/widget/watcher/life_cycle_watcher.dart';
 import 'package:localsend_app/widget/watcher/shortcut_watcher.dart';
@@ -95,7 +96,11 @@ class LocalSendApp extends StatelessWidget {
               theme: getTheme(colorMode, customColor, Brightness.light, dynamicColors, isTv: isTv),
               darkTheme: getTheme(colorMode, customColor, Brightness.dark, dynamicColors, isTv: isTv),
               themeMode: colorMode == ColorMode.oled ? ThemeMode.dark : themeMode,
-              builder: (context, child) => WindowBrightnessWatcher(child: TvTextFieldShortcuts(child: child!)),
+              builder: (context, child) => WindowBrightnessWatcher(
+                child: TvTextFieldShortcuts(
+                  child: DesktopFramelessShell(child: child!),
+                ),
+              ),
               navigatorKey: context.read(navigationProvider).key,
               home: RouterinoHome(
                 builder: () => const HomePage(

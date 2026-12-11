@@ -215,25 +215,20 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
                       child: sidebar,
                     ),
                     Expanded(
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 840),
-                          child: ChatPage(
-                            key: ValueKey('split-chat-$_selectedPeerFp'),
-                            peerFingerprint: _selectedPeerFp,
-                            initialDevice: activeDevice,
-                            initialFiles: pendingFiles,
-                            embedded: true,
-                            showWallpaper: false,
-                            onMergedToPeer: (mergedDevice) {
-                              if (!mounted) return;
-                              setState(() {
-                                _selectedPeerFp = mergedDevice.fingerprint;
-                                _manualDevice = mergedDevice;
-                              });
-                            },
-                          ),
-                        ),
+                      child: ChatPage(
+                        key: ValueKey('split-chat-$_selectedPeerFp'),
+                        peerFingerprint: _selectedPeerFp,
+                        initialDevice: activeDevice,
+                        initialFiles: pendingFiles,
+                        embedded: true,
+                        showWallpaper: false,
+                        onMergedToPeer: (mergedDevice) {
+                          if (!mounted) return;
+                          setState(() {
+                            _selectedPeerFp = mergedDevice.fingerprint;
+                            _manualDevice = mergedDevice;
+                          });
+                        },
                       ),
                     ),
                   ],

@@ -245,10 +245,11 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
     final sidebarBg = widget.floatingCard
         ? (isDark ? const Color(0xEB15171D) : const Color(0xF0FFFFFF))
         : (isDark ? const Color(0xFF141820) : const Color(0xFFF6F7FA));
-    final topPadding = widget.floatingCard ? 0.0 : MediaQuery.viewPaddingOf(context).top;
+    final topInset = MediaQuery.viewPaddingOf(context).top;
+    final topPadding = widget.floatingCard ? 0.0 : topInset;
 
     return Container(
-      margin: widget.floatingCard ? const EdgeInsets.fromLTRB(12, 12, 0, 12) : EdgeInsets.zero,
+      margin: widget.floatingCard ? EdgeInsets.fromLTRB(12, topInset + 8, 0, 12) : EdgeInsets.zero,
       decoration: widget.floatingCard
           ? BoxDecoration(
               color: sidebarBg,

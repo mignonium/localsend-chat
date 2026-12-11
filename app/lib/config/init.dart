@@ -141,6 +141,12 @@ Future<RefenaContainer> preInit(List<String> args) async {
 
     // initialize size and position
     await WindowManager.instance.ensureInitialized();
+    if (checkPlatform([TargetPlatform.windows])) {
+      await windowManager.setTitleBarStyle(
+        TitleBarStyle.hidden,
+        windowButtonVisibility: false,
+      );
+    }
     if (checkPlatformIsNotWaylandDesktop()) {
       await windowManager.setAlwaysOnTop(persistenceService.getAlwaysOnTop());
     }
