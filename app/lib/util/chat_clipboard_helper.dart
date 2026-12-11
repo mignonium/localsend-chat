@@ -37,13 +37,47 @@ class ChatClipboardPayload {
   bool get isEmpty => !hasText && !hasImage && !hasFiles;
 }
 
+/// Reads plain text from the system clipboard with a short retry loop on desktop
+/// so Windows `Win + V` clipboard history (which momentarily locks `OpenClipboard`
+/// right before injecting `Ctrl + V`) always succeeds reliably.
+Future<String?> readSystemClipboardText({int maxAttempts = 3}) async {
+  for (int attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text;
+      if (text != null && text.isNotEmpty) {
+        return text;
+      }
+    } catch (e) {
+      _logger.fine('Clipboard.getData failed (attempt $attempt): $e');
+    }
+
+    if (checkPlatformIsDesktop()) {
+      try {
+        final fallbackText = await Pasteboard.text;
+        if (fallbackText != null && fallbackText.isNotEmpty) {
+          return fallbackText;
+        }
+      } catch (e) {
+        _logger.fine('Pasteboard.text failed (attempt $attempt): $e');
+      }
+    }
+
+    if (attempt + 1 < maxAttempts) {
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+    }
+  }
+  return null;
+}
+
 /// Reads the system clipboard with full cross-platform safety.
 ///
 /// Desktop APIs (`Pasteboard.files`, `Pasteboard.image`) are guarded so mobile
 /// platforms and headless tests degrade safely without throwing.
 ///
 /// When [mediaOnly] is true (used for `Ctrl+V` / `Cmd+V` interception), plain text
-/// is ignored so normal text paste runs natively.
+/// is still inspected so rich-text copies (e.g. Word/Excel placing both text and a
+/// bitmap on the clipboard) paste as text rather than an unwanted screenshot dialog.
 Future<ChatClipboardPayload> readSystemClipboard({
   bool mediaOnly = false,
 }) async {
@@ -58,8 +92,14 @@ Future<ChatClipboardPayload> readSystemClipboard({
     } catch (e) {
       _logger.fine('Pasteboard.files unavailable on current platform: $e');
     }
+  }
 
-    // 2. Check copied screenshot / bitmap image.
+  // 2. Check plain text (fast single attempt first; if present alongside a bitmap like Word/Excel, prefer text).
+  final quickText = await readSystemClipboardText(maxAttempts: 1);
+
+  // 3. Check copied screenshot / bitmap image when there is no plain text.
+  if ((quickText == null || quickText.trim().isEmpty) &&
+      (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android]))) {
     try {
       final rawImage = await Pasteboard.image;
       if (rawImage != null && rawImage.isNotEmpty) {
@@ -78,15 +118,14 @@ Future<ChatClipboardPayload> readSystemClipboard({
     return ChatClipboardPayload.empty;
   }
 
-  // 3. Fallback to plain text / URL across all platforms (Windows, macOS, Linux, Android, iOS).
-  try {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
-    if (text != null && text.trim().isNotEmpty) {
-      return ChatClipboardPayload(text: text);
-    }
-  } catch (e) {
-    _logger.fine('Clipboard.getData failed: $e');
+  if (quickText != null && quickText.trim().isNotEmpty) {
+    return ChatClipboardPayload(text: quickText);
+  }
+
+  // Retry once more in case Windows Win+V briefly locked the clipboard.
+  final retriedText = await readSystemClipboardText(maxAttempts: 2);
+  if (retriedText != null && retriedText.trim().isNotEmpty) {
+    return ChatClipboardPayload(text: retriedText);
   }
 
   return ChatClipboardPayload.empty;

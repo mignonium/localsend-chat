@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:collection/collection.dart';
@@ -88,6 +89,9 @@ class _ChatPageState extends State<ChatPage> with Refena {
   String? _highlightedMessageId;
   Timer? _highlightTimer;
   late List<CrossFile> _pendingAttachments;
+  String _latestPeerTitle = '';
+  bool _latestIsSelf = false;
+  DateTime? _lastPasteTriggerAt;
 
   @override
   void initState() {
@@ -97,6 +101,9 @@ class _ChatPageState extends State<ChatPage> with Refena {
     _searchController.addListener(_onSearchChanged);
     _scrollController.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleDesktopKeyEvent);
+    if (checkPlatformIsDesktop()) {
+      HardwareKeyboard.instance.addHandler(_handleGlobalDesktopPasteKey);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.redux(chatProvider).dispatch(SetActiveChatPeerAction(widget.peerFingerprint));
@@ -125,6 +132,9 @@ class _ChatPageState extends State<ChatPage> with Refena {
 
   @override
   void dispose() {
+    if (checkPlatformIsDesktop()) {
+      HardwareKeyboard.instance.removeHandler(_handleGlobalDesktopPasteKey);
+    }
     try {
       if (ref.read(chatProvider).activePeerFingerprint == widget.peerFingerprint) {
         ref.redux(chatProvider).dispatch(SetActiveChatPeerAction(null));
@@ -282,9 +292,58 @@ class _ChatPageState extends State<ChatPage> with Refena {
     }
   }
 
+  bool _isPasteShortcut(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.keyV) return false;
+    final primaryModifier = checkPlatform([TargetPlatform.macOS])
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    return primaryModifier && !HardwareKeyboard.instance.isAltPressed;
+  }
+
+  /// Catches desktop `Ctrl+V` / `Cmd+V` AND synthetic `Ctrl+V` injected by Windows `Win+V`
+  /// clipboard history even if `Win+V` briefly unfocused the text input field.
+  bool _handleGlobalDesktopPasteKey(KeyEvent event) {
+    if (!mounted || !_isPasteShortcut(event)) {
+      return false;
+    }
+    // Do not intercept if a modal dialog / other page is on top or search box has focus.
+    if (_searchFocusNode.hasFocus) {
+      return false;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      return false;
+    }
+    // Let another focused EditableText (e.g. sidebar search box) handle its own paste.
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (primaryFocus != null && primaryFocus != _inputFocusNode && primaryFocus.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return false;
+    }
+
+    _triggerSmartPasteDebounced();
+    return true;
+  }
+
+  void _triggerSmartPasteDebounced() {
+    final now = DateTime.now();
+    if (_lastPasteTriggerAt != null && now.difference(_lastPasteTriggerAt!).inMilliseconds < 80) {
+      return;
+    }
+    _lastPasteTriggerAt = now;
+    if (!_inputFocusNode.hasFocus) {
+      _inputFocusNode.requestFocus();
+    }
+    unawaited(_handleSmartPaste(peerTitle: _latestPeerTitle, isSelf: _latestIsSelf));
+  }
+
   KeyEventResult _handleDesktopKeyEvent(FocusNode node, KeyEvent event) {
     if (!checkPlatformIsDesktop()) {
       return KeyEventResult.ignored;
+    }
+    if (_isPasteShortcut(event)) {
+      _triggerSmartPasteDebounced();
+      return KeyEventResult.handled;
     }
     if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.enter) {
       final isShiftPressed = HardwareKeyboard.instance.isShiftPressed;
@@ -454,37 +513,38 @@ class _ChatPageState extends State<ChatPage> with Refena {
     }
   }
 
-  /// Smart `Ctrl+V` / `Cmd+V` handler inside the input field:
-  /// - If clipboard holds a screenshot image or local files -> shows frosted preview dialog for one-click send.
-  /// - Otherwise -> inserts plain text at the current cursor selection cleanly.
+  /// Smart `Ctrl+V` / `Cmd+V` / Windows `Win+V` handler inside the input field:
+  /// - If clipboard holds local files or a standalone screenshot image -> shows frosted preview dialog for one-click send.
+  /// - Otherwise -> reads plain text (with retry for Windows `Win+V` lock) and inserts cleanly at cursor.
   Future<void> _handleSmartPaste({required String peerTitle, required bool isSelf}) async {
-    final mediaPayload = await readSystemClipboard(mediaOnly: true);
-    if (mediaPayload.hasMediaOrFiles) {
-      if (!mounted) return;
+    final payload = await readSystemClipboard(mediaOnly: false);
+    if (!mounted) return;
+
+    if (payload.hasMediaOrFiles) {
       final confirmed = await showClipboardPastePreviewDialog(
         context: context,
-        payload: mediaPayload,
+        payload: payload,
         targetTitle: peerTitle,
         isSelf: isSelf,
       );
       if (confirmed != true || !mounted) return;
-      final files = await buildCrossFilesFromClipboardPayload(mediaPayload);
+      final files = await buildCrossFilesFromClipboardPayload(payload);
       if (files.isNotEmpty) {
         await _sendPickedFiles(files);
       }
       return;
     }
 
-    // Standard plain-text paste preserving selection & cursor offset.
-    final textData = await Clipboard.getData(Clipboard.kTextPlain);
-    final pastedText = textData?.text;
+    final pastedText = payload.text ?? await readSystemClipboardText();
     if (pastedText == null || pastedText.isEmpty || !mounted) {
       return;
     }
     final value = _inputController.value;
     final selection = value.selection;
-    final start = selection.isValid ? selection.start : value.text.length;
-    final end = selection.isValid ? selection.end : value.text.length;
+    final rawStart = selection.isValid ? selection.start : value.text.length;
+    final rawEnd = selection.isValid ? selection.end : value.text.length;
+    final start = math.min(rawStart, rawEnd).clamp(0, value.text.length);
+    final end = math.max(rawStart, rawEnd).clamp(0, value.text.length);
     final nextText = value.text.replaceRange(start, end, pastedText);
     _inputController.value = TextEditingValue(
       text: nextText,
@@ -728,6 +788,8 @@ class _ChatPageState extends State<ChatPage> with Refena {
         ? localSelfDevice
         : (onlineDevice ?? chatState.peers[widget.peerFingerprint]?.toDevice() ?? widget.initialDevice ?? localSelfDevice);
     final peerTitle = isSelf ? localSelfAlias : (favoriteEntry?.alias ?? peerDevice.alias);
+    _latestPeerTitle = peerTitle;
+    _latestIsSelf = isSelf;
 
     // Check if files are currently being silently received from this peer (only watch transfer ticks when active).
     double? activeReceiveProgress;
