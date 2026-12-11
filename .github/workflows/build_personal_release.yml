@@ -77,13 +77,18 @@ jobs:
           iscc /DSkipSignTool /DSkipMsixHelper "/DPayloadDir=$payloadDir" "/DResultDir=$outDir" support\scripts\compile_windows_exe-inno.iss
           Rename-Item -Path "$outDir\localsend.exe" -NewName "LocalSend-Chat-windows-x64-setup.exe" -Force
 
-      - name: Upload Windows Artifacts
+      - name: Upload Windows Portable ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: LocalSend-Chat-Windows-x64
-          path: |
-            ${{ runner.temp }}\localsend-win-out\LocalSend-Chat-windows-x64-portable.zip
-            ${{ runner.temp }}\localsend-win-out\LocalSend-Chat-windows-x64-setup.exe
+          name: LocalSend-Chat-Windows-x64-Portable
+          path: ${{ runner.temp }}\localsend-win-out\LocalSend-Chat-windows-x64-portable.zip
+          if-no-files-found: error
+
+      - name: Upload Windows Setup EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSend-Chat-Windows-x64-Setup
+          path: ${{ runner.temp }}\localsend-win-out\LocalSend-Chat-windows-x64-setup.exe
           if-no-files-found: error
 
   build_android:
@@ -123,11 +128,11 @@ jobs:
           storeFile=/tmp/android-keystore.jks
           EOF
 
-      - name: Prepare Rust toolchain (Android targets)
+      - name: Prepare Rust toolchain (Android arm64)
         working-directory: packages/localsend_isolates
         run: |
           rustup show
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          rustup target add aarch64-linux-android
 
       - name: Install Flutter
         uses: subosito/flutter-action@v2
@@ -139,17 +144,17 @@ jobs:
         working-directory: app
         run: flutter pub get
 
-      - name: Build Universal Android Release APK
+      - name: Build Android arm64 Release APK
         working-directory: app
-        run: flutter build apk --release
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: Rename APK
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk /tmp/LocalSend-Chat-android-universal.apk
+          cp app/build/app/outputs/flutter-apk/app-release.apk /tmp/LocalSend-Chat-android-arm64.apk
 
-      - name: Upload Android APK Artifact
+      - name: Upload Android arm64 APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LocalSend-Chat-Android-APK
-          path: /tmp/LocalSend-Chat-android-universal.apk
+          name: LocalSend-Chat-Android-arm64-APK
+          path: /tmp/LocalSend-Chat-android-arm64.apk
           if-no-files-found: error
