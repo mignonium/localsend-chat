@@ -42,7 +42,8 @@ class _ChatLinkCardState extends State<ChatLinkCard> with Refena {
   }
 
   void _triggerFetchIfNeeded() {
-    if (widget.message.linkMeta?.fetchedAt != null) {
+    final meta = widget.message.linkMeta;
+    if (meta?.fetchedAt != null && !meta!.failed) {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {

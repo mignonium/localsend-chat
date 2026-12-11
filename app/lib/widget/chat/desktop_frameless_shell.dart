@@ -166,21 +166,16 @@ class _DesktopFramelessShellState extends State<DesktopFramelessShell> with Wind
               ),
               child: Row(
                 children: [
-                  // Draggable title region (double-click to maximize/restore)
+                  // Draggable title region (DragToMoveArea natively handles drag + double-click maximize/restore)
                   Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onDoubleTap: () => unawaited(_toggleMaximize()),
-                      child: widget.forceVisible
-                          ? _TitleBrandLabel(isDark: isDark)
-                          : DragToMoveArea(
-                              child: _TitleBrandLabel(isDark: isDark),
-                            ),
-                    ),
+                    child: widget.forceVisible
+                        ? _TitleBrandLabel(isDark: isDark)
+                        : DragToMoveArea(
+                            child: _TitleBrandLabel(isDark: isDark),
+                          ),
                   ),
-                  // Steam / Windows 11 sleek caption buttons
+                  // Steam / Windows 11 sleek caption buttons (no Material Tooltip since shell sits above Navigator Overlay)
                   _CaptionButton(
-                    tooltip: '最小化',
                     isDark: isDark,
                     onTap: () => unawaited(_minimize()),
                     icon: CustomPaint(
@@ -191,7 +186,6 @@ class _DesktopFramelessShellState extends State<DesktopFramelessShell> with Wind
                     ),
                   ),
                   _CaptionButton(
-                    tooltip: _isMaximized ? '向下还原' : '最大化',
                     isDark: isDark,
                     onTap: () => unawaited(_toggleMaximize()),
                     icon: CustomPaint(
@@ -203,7 +197,6 @@ class _DesktopFramelessShellState extends State<DesktopFramelessShell> with Wind
                     ),
                   ),
                   _CaptionButton(
-                    tooltip: '关闭',
                     isDark: isDark,
                     isClose: true,
                     onTap: () => unawaited(_close()),
@@ -259,14 +252,12 @@ class _TitleBrandLabel extends StatelessWidget {
 }
 
 class _CaptionButton extends StatefulWidget {
-  final String tooltip;
   final bool isDark;
   final bool isClose;
   final VoidCallback onTap;
   final Widget icon;
 
   const _CaptionButton({
-    required this.tooltip,
     required this.isDark,
     required this.onTap,
     required this.icon,
@@ -288,28 +279,25 @@ class _CaptionButtonState extends State<_CaptionButton> {
         ? const Color(0xFFE81123)
         : (widget.isDark ? Colors.white.withValues(alpha: 0.11) : Colors.black.withValues(alpha: 0.08));
 
-    return Tooltip(
-      message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 550),
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 110),
-            width: 44,
-            height: DesktopFramelessShell.titleBarHeight,
-            color: bg,
-            alignment: Alignment.center,
-            child: widget.isClose && _hovered
-                ? const CustomPaint(
-                    size: Size(10, 10),
-                    painter: _CloseIconPainter(color: Colors.white),
-                  )
-                : widget.icon,
-          ),
+    return MouseRegion(
+      cursor: SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          width: 44,
+          height: DesktopFramelessShell.titleBarHeight,
+          color: bg,
+          alignment: Alignment.center,
+          child: widget.isClose && _hovered
+              ? const CustomPaint(
+                  size: Size(10, 10),
+                  painter: _CloseIconPainter(color: Colors.white),
+                )
+              : widget.icon,
         ),
       ),
     );

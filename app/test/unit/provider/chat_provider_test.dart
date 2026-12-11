@@ -13,6 +13,7 @@ import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/link_preview_fetcher.dart';
+import 'package:localsend_app/util/windows_system_proxy.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/file_type.dart';
@@ -427,5 +428,28 @@ void main() {
     await container.redux(chatProvider).dispatchAsync(DeleteOfflinePeerAction(staleFp));
     expect(container.read(chatProvider).peers.containsKey(staleFp), isFalse);
     expect(container.read(chatProvider).messagesFor(staleFp), isEmpty);
+  });
+
+  test('WindowsSystemProxy parses WinINET registry proxy and bypasses LAN IPs', () {
+    const enabledRegOutput = '''
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    127.0.0.1:7890
+''';
+    expect(WindowsSystemProxy.parseWindowsRegistryProxyOutput(enabledRegOutput), 'PROXY 127.0.0.1:7890');
+
+    const disabledRegOutput = '''
+    ProxyEnable    REG_DWORD    0x0
+    ProxyServer    REG_SZ    127.0.0.1:7890
+''';
+    expect(WindowsSystemProxy.parseWindowsRegistryProxyOutput(disabledRegOutput), isNull);
+    expect(
+      WindowsSystemProxy.parseProxyServerString('http=127.0.0.1:7890;https=127.0.0.1:7891'),
+      'PROXY 127.0.0.1:7891',
+    );
+    expect(WindowsSystemProxy.isLocalOrPrivateHost('10.219.220.120'), isTrue);
+    expect(WindowsSystemProxy.isLocalOrPrivateHost('192.168.1.5'), isTrue);
+    expect(WindowsSystemProxy.isLocalOrPrivateHost('localhost'), isTrue);
+    expect(WindowsSystemProxy.isLocalOrPrivateHost('github.com'), isFalse);
   });
 }

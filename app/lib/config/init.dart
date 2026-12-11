@@ -47,6 +47,7 @@ import 'package:localsend_app/util/notification_strings.dart';
 import 'package:localsend_app/util/ui/dynamic_colors.dart';
 import 'package:localsend_app/util/ui/snackbar.dart';
 import 'package:localsend_app/util/windows_paste_channel.dart';
+import 'package:localsend_app/util/windows_system_proxy.dart';
 import 'package:localsend_app/widget/dialogs/local_network_dialog.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:localsend_isolates/model/dto/file_dto.dart';
@@ -77,6 +78,7 @@ Future<RefenaContainer> preInit(List<String> args) async {
 
   initLogger(args.contains('-v') || args.contains('--verbose') ? Level.ALL : Level.INFO);
   WindowsPasteChannel.instance.ensureInitialized();
+  await WindowsSystemProxy.installIfWindows();
 
   if (checkPlatform([TargetPlatform.linux])) {
     try {

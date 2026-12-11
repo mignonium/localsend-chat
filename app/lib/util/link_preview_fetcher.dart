@@ -4,13 +4,15 @@ import 'dart:io';
 
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
+import 'package:localsend_app/util/chat_file_helper.dart';
+import 'package:localsend_app/util/windows_system_proxy.dart';
 import 'package:logging/logging.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
 final _logger = Logger('LinkPreviewFetcher');
 
 const _maxHtmlBytes = 256 * 1024;
-const _requestTimeout = Duration(seconds: 6);
+const _requestTimeout = Duration(seconds: 9);
 
 /// Lightweight OpenGraph / HTML metadata fetcher that caches results into [ChatMessage.linkMeta].
 final linkPreviewServiceProvider = Provider<LinkPreviewService>((ref) {
@@ -21,25 +23,34 @@ class LinkPreviewService {
   final Ref _ref;
   final Map<String, Future<ChatLinkMeta?>> _inFlightByUrl = {};
   final Map<String, ChatLinkMeta> _memoryCache = {};
+  final Set<String> _retriedFailedMessageIds = {};
 
   LinkPreviewService(this._ref);
 
-  /// Fetches OpenGraph metadata for [message] if not already cached or failed,
-  /// and persists it into `message.linkMeta`.
+  /// Fetches OpenGraph metadata for [message] if not already cached,
+  /// and retries previously-failed previews once per app session (e.g. after proxy/network recovery).
   Future<void> ensureFetched(ChatMessage message) async {
     if (message.type != ChatMessageType.link) {
       return;
     }
-    final url = message.linkMeta?.url ?? message.textContent.trim();
+    final extracted = extractFirstUrl(message.textContent);
+    final url = (message.linkMeta?.url != null && isPureUrl(message.linkMeta!.url))
+        ? message.linkMeta!.url
+        : (extracted ?? message.textContent.trim());
     if (url.isEmpty) {
       return;
     }
-    if (message.linkMeta?.fetchedAt != null) {
-      return;
+    final existingMeta = message.linkMeta;
+    if (existingMeta?.fetchedAt != null) {
+      // Allow previously failed cards to retry once in a new session (e.g. Windows proxy fix).
+      if (!existingMeta!.failed || _retriedFailedMessageIds.contains(message.id)) {
+        return;
+      }
+      _retriedFailedMessageIds.add(message.id);
     }
 
     final cached = _memoryCache[url];
-    if (cached != null) {
+    if (cached != null && !cached.failed) {
       await _ref
           .redux(chatProvider)
           .dispatchAsync(
@@ -90,7 +101,14 @@ class LinkPreviewService {
       return null;
     }
 
+    if (Platform.isWindows) {
+      await WindowsSystemProxy.refresh();
+    }
+
     final client = HttpClient()..connectionTimeout = _requestTimeout;
+    if (Platform.isWindows) {
+      client.findProxy = WindowsSystemProxy.findProxyForUri;
+    }
     try {
       final request = await client.getUrl(uri).timeout(_requestTimeout);
       request.followRedirects = true;

@@ -29,22 +29,23 @@ ThemeData _getLocalSendTheme(ColorMode colorMode, Color customColor, Brightness 
   );
 
   // https://github.com/localsend/localsend/issues/52
-  // Use 'Microsoft YaHei' (not 'Microsoft YaHei UI') with explicit fallbacks on Windows zh-CN
-  // to prevent DirectWrite per-glyph fallback mismatches (e.g. thin/misaligned '传').
+  // Use 'Microsoft YaHei' (not 'Microsoft YaHei UI') with explicit fallbacks on Windows
+  // so Simplified Chinese glyphs (such as '传') NEVER fall back to Japanese/SimSun fonts
+  // even when the Windows system UI culture is en-US!
   final String? fontFamily;
   final List<String>? fontFamilyFallback;
   if (checkPlatform([TargetPlatform.windows])) {
     fontFamily = switch (LocaleSettings.currentLocale) {
       AppLocale.ja => 'Yu Gothic UI',
       AppLocale.ko => 'Malgun Gothic',
-      AppLocale.zhCn => 'Microsoft YaHei',
       AppLocale.zhHk || AppLocale.zhTw => 'Microsoft JhengHei',
-      _ => 'Segoe UI Variable Display',
+      _ => 'Microsoft YaHei',
     };
     fontFamilyFallback = switch (LocaleSettings.currentLocale) {
-      AppLocale.zhCn => const ['Microsoft YaHei UI', 'DengXian', 'Segoe UI'],
+      AppLocale.ja => const ['Yu Gothic', 'Meiryo', 'Microsoft YaHei', 'Segoe UI'],
+      AppLocale.ko => const ['Malgun Gothic', 'Microsoft YaHei', 'Segoe UI'],
       AppLocale.zhHk || AppLocale.zhTw => const ['Microsoft JhengHei UI', 'Microsoft YaHei', 'Segoe UI'],
-      _ => null,
+      _ => const ['Microsoft YaHei UI', 'Segoe UI', 'DengXian'],
     };
   } else if (checkPlatform([TargetPlatform.linux])) {
     fontFamily = switch (LocaleSettings.currentLocale) {

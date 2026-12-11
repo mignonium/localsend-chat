@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
@@ -8,6 +9,7 @@ import 'package:localsend_app/pages/chat_page.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/chat_search_helper.dart';
+import 'package:localsend_app/widget/chat/desktop_frameless_shell.dart';
 import 'package:localsend_isolates/isolate.dart';
 import 'package:path/path.dart' as p;
 import 'package:refena_flutter/refena_flutter.dart';
@@ -247,6 +249,31 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(container.read(chatProvider).messagesFor('peer-1').map((e) => e.id), ['pinned-text']);
+    });
+
+    testWidgets('DesktopFramelessShell inside MaterialApp.builder handles caption hover without Overlay errors', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          builder: (context, child) => DesktopFramelessShell(
+            forceVisible: true,
+            child: child!,
+          ),
+          home: const Scaffold(body: Center(child: Text('Body'))),
+        ),
+      );
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+
+      // Hover over minimize, maximize, and close buttons in top-right corner for >1s.
+      for (final x in [690.0, 734.0, 778.0]) {
+        await gesture.moveTo(Offset(x, 16));
+        await tester.pump(const Duration(milliseconds: 700));
+      }
+      expect(find.byType(ErrorWidget), findsNothing);
+      expect(find.text('LocalSend'), findsOneWidget);
     });
   });
 }
