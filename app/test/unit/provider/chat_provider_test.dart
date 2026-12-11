@@ -1,0 +1,234 @@
+import 'dart:io';
+
+import 'package:localsend_app/model/chat/chat_message.dart';
+import 'package:localsend_app/model/chat/chat_peer_info.dart';
+import 'package:localsend_app/model/chat/local_self_device.dart';
+import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
+import 'package:localsend_app/provider/chat/chat_provider.dart';
+import 'package:localsend_app/provider/chat/chat_storage_repository.dart';
+import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
+import 'package:localsend_app/provider/persistence_provider.dart';
+import 'package:localsend_app/util/chat_file_helper.dart';
+import 'package:localsend_app/util/link_preview_fetcher.dart';
+import 'package:localsend_isolates/isolate.dart';
+import 'package:localsend_isolates/model/file_type.dart';
+import 'package:mockito/mockito.dart';
+import 'package:path/path.dart' as p;
+import 'package:refena_flutter/refena_flutter.dart';
+import 'package:test/test.dart';
+
+import '../../mocks.mocks.dart';
+
+class _SyncState extends Fake implements SyncState {}
+
+void main() {
+  test('ChatMessage JSON round-trip preserves all required fields', () {
+    final original = ChatMessage(
+      id: 'msg-1',
+      peerFingerprint: 'peer-abc',
+      direction: ChatDirection.sent,
+      type: ChatMessageType.link,
+      content: const ['https://localsend.org'],
+      fileName: null,
+      fileSize: 21,
+      timestamp: DateTime.utc(2026, 12, 11, 8, 0, 0),
+      status: ChatMessageStatus.pendingOffline,
+      isPinned: true,
+      isFavorite: true,
+      linkMeta: ChatLinkMeta(
+        url: 'https://localsend.org',
+        title: 'LocalSend',
+        description: 'Share files locally',
+        faviconUrl: 'https://localsend.org/favicon.ico',
+        coverImageUrl: 'https://localsend.org/og.png',
+        siteName: 'LocalSend',
+        fetchedAt: DateTime.utc(2026, 12, 11, 8, 1, 0),
+      ),
+    );
+
+    final decoded = ChatMessage.fromJson(original.toJson());
+    expect(decoded, original);
+    expect(original.toJson()['type'], 'link');
+    expect(original.toJson()['status'], 'pending_offline');
+  });
+
+  test('Disk ChatStorageRepository persists grouped by peerFingerprint and cleans up deleted files', () async {
+    final tempDir = await Directory.systemTemp.createTemp('localsend_chat_test_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final validFile = File(p.join(tempDir.path, 'valid.txt'));
+    await validFile.writeAsString('hello');
+    final missingPath = p.join(tempDir.path, 'deleted.pdf');
+
+    final repo = ChatStorageRepository.atDirectory(Directory(p.join(tempDir.path, 'store')));
+    final container = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(repo),
+      ],
+    );
+    addTearDown(container.disposeContainer);
+
+    await container.redux(chatProvider).dispatchAsync(LoadChatHistoryAction());
+
+    await container
+        .redux(chatProvider)
+        .dispatchAsync(
+          AddChatMessagesAction([
+            ChatMessage(
+              id: 'm1',
+              peerFingerprint: localSelfFingerprint,
+              direction: ChatDirection.sent,
+              type: ChatMessageType.file,
+              content: [validFile.path],
+              fileName: 'valid.txt',
+              fileSize: 5,
+              timestamp: DateTime.utc(2026, 12, 11, 8, 0, 0),
+              status: ChatMessageStatus.success,
+            ),
+            ChatMessage(
+              id: 'm2',
+              peerFingerprint: localSelfFingerprint,
+              direction: ChatDirection.sent,
+              type: ChatMessageType.file,
+              content: [missingPath],
+              fileName: 'deleted.pdf',
+              fileSize: 100,
+              timestamp: DateTime.utc(2026, 12, 11, 8, 1, 0),
+              status: ChatMessageStatus.success,
+            ),
+          ]),
+        );
+
+    // Reload into a fresh container to verify persistence.
+    final reloaded = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(repo),
+      ],
+    );
+    addTearDown(reloaded.disposeContainer);
+
+    await reloaded.redux(chatProvider).dispatchAsync(LoadChatHistoryAction());
+    expect(reloaded.read(chatProvider).messagesFor(localSelfFingerprint).length, 2);
+
+    // One-click invalid file cleanup should remove m2 and keep m1.
+    final cleanup = await reloaded
+        .redux(chatProvider)
+        .dispatchAsyncTakeResult(CleanupInvalidFileMessagesAction(peerFingerprint: localSelfFingerprint));
+    expect(cleanup.removedMessages, 1);
+    expect(reloaded.read(chatProvider).messagesFor(localSelfFingerprint).map((e) => e.id), ['m1']);
+  });
+
+  test('Local self virtual device is pinned at top and supports offline self-memo', () async {
+    final container = RefenaContainer(
+      overrides: [
+        persistenceProvider.overrideWithValue(MockPersistenceService()),
+        parentIsolateProvider.overrideWithReducer(
+          notifier: (_) => IsolateController(initialState: ParentIsolateState.initial(_SyncState())),
+          reducer: const {},
+        ),
+      ],
+    );
+    addTearDown(container.disposeContainer);
+
+    final peers = container.read(chatPeersProvider);
+    expect(peers.first.device.fingerprint, localSelfFingerprint);
+    expect(peers.first.displayName, localSelfAlias);
+
+    final msg = await container
+        .notifier(offlineQueueProvider)
+        .sendTextMessage(
+          peerFingerprint: localSelfFingerprint,
+          text: 'Check https://localsend.org later',
+        );
+    expect(msg.status, ChatMessageStatus.success);
+    expect(msg.type, ChatMessageType.link);
+    expect(container.read(chatProvider).messagesFor(localSelfFingerprint).length, 1);
+  });
+
+  test('Sending to an offline peer queues message as pending_offline', () async {
+    final container = RefenaContainer(
+      overrides: [
+        persistenceProvider.overrideWithValue(MockPersistenceService()),
+        parentIsolateProvider.overrideWithReducer(
+          notifier: (_) => IsolateController(initialState: ParentIsolateState.initial(_SyncState())),
+          reducer: const {},
+        ),
+      ],
+    );
+    addTearDown(container.disposeContainer);
+
+    const offlinePeer = ChatPeerInfo(
+      peerFingerprint: 'offline-peer-1',
+      alias: 'MacBook Pro',
+    );
+
+    final queued = await container
+        .notifier(offlineQueueProvider)
+        .sendTextMessage(
+          peerFingerprint: offlinePeer.peerFingerprint,
+          text: 'See you when online',
+          fallbackDevice: offlinePeer.toDevice(),
+        );
+
+    expect(queued.status, ChatMessageStatus.pendingOffline);
+    expect(container.read(chatProvider).pendingOfflineFor('offline-peer-1').length, 1);
+  });
+
+  test('Batch of 4+ images merges into a single image_group draft', () {
+    final files = [
+      for (int i = 0; i < 4; i++)
+        CrossFile(
+          name: 'photo_$i.jpg',
+          fileType: FileType.image,
+          size: 1024,
+          thumbnail: null,
+          asset: null,
+          path: '/tmp/photo_$i.jpg',
+          bytes: null,
+          lastModified: null,
+          lastAccessed: null,
+        ),
+    ];
+
+    final drafts = buildOutgoingChatDrafts(
+      peerFingerprint: localSelfFingerprint,
+      files: files,
+      status: ChatMessageStatus.success,
+    );
+
+    expect(drafts.length, 1);
+    expect(drafts.first.message.type, ChatMessageType.imageGroup);
+    expect(drafts.first.message.content.length, 4);
+    expect(drafts.first.message.fileSize, 4096);
+  });
+
+  test('parseOpenGraphHtml extracts og:title, og:image, og:description, and favicon', () {
+    const html = '''
+      <html><head>
+        <title>Fallback Title</title>
+        <meta property="og:title" content="LocalSend &amp; Friends" />
+        <meta property="og:description" content="Open source cross-platform sharing" />
+        <meta property="og:image" content="/assets/og.png" />
+        <meta property="og:site_name" content="LocalSend" />
+        <link rel="icon" href="/favicon.png" />
+      </head><body></body></html>
+    ''';
+
+    final meta = parseOpenGraphHtml(
+      html: html,
+      baseUri: Uri.parse('https://localsend.org/download'),
+    );
+
+    expect(meta.failed, isFalse);
+    expect(meta.title, 'LocalSend & Friends');
+    expect(meta.description, 'Open source cross-platform sharing');
+    expect(meta.coverImageUrl, 'https://localsend.org/assets/og.png');
+    expect(meta.faviconUrl, 'https://localsend.org/favicon.png');
+    expect(meta.siteName, 'LocalSend');
+  });
+}
