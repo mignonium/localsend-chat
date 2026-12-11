@@ -74,8 +74,8 @@ class ChatThemeData {
 
   bool get isDark => brightness == Brightness.dark;
 
-  // Shared geometry & motion tokens
-  static const double glassBlurSigma = 26.0;
+  // Shared geometry & motion tokens (sigma 14 delivers smooth frosted glass at 1/4 GPU blur cost)
+  static const double glassBlurSigma = 14.0;
   static const double hairlineBorderWidth = 0.6;
   static const double bubbleRadiusLarge = 18.0;
   static const double bubbleRadiusTight = 6.0;
@@ -250,6 +250,7 @@ class ChatThemeData {
 }
 
 /// Reusable Telegram / iOS Liquid Glass container (`BackdropFilter` + specular top highlight rim).
+/// Set [enableBlur] to `false` for secondary pills to avoid stacking excessive GPU blur passes.
 class ChatGlassContainer extends StatelessWidget {
   final Widget child;
   final BorderRadius? borderRadius;
@@ -257,6 +258,7 @@ class ChatGlassContainer extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
   final List<BoxShadow>? boxShadow;
   final Color? colorOverride;
+  final bool enableBlur;
 
   const ChatGlassContainer({
     required this.child,
@@ -265,6 +267,7 @@ class ChatGlassContainer extends StatelessWidget {
     this.padding,
     this.boxShadow,
     this.colorOverride,
+    this.enableBlur = true,
     super.key,
   });
 
@@ -273,13 +276,38 @@ class ChatGlassContainer extends StatelessWidget {
     final chatTheme = ChatThemeData.of(context);
     final effectiveRadius = borderRadius ?? BorderRadius.zero;
     final baseSurface = colorOverride ??
-        (chatTheme.isDark ? const Color(0xB8181D26) : const Color(0xCCFFFFFF));
+        (chatTheme.isDark
+            ? (enableBlur ? const Color(0xD1161B24) : const Color(0xEB181E28))
+            : (enableBlur ? const Color(0xD9FFFFFF) : const Color(0xF2FFFFFF)));
     final effectiveBorder =
         border ??
         Border.all(
           color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.14) : Colors.black.withValues(alpha: 0.08),
           width: ChatThemeData.hairlineBorderWidth,
         );
+
+    final innerContent = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: baseSurface,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: chatTheme.isDark
+              ? [
+                  Colors.white.withValues(alpha: 0.08),
+                  Colors.white.withValues(alpha: 0.02),
+                ]
+              : [
+                  Colors.white.withValues(alpha: 0.38),
+                  Colors.white.withValues(alpha: 0.08),
+                ],
+        ),
+        borderRadius: effectiveRadius,
+        border: effectiveBorder,
+      ),
+      child: child,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -288,34 +316,15 @@ class ChatGlassContainer extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: effectiveRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: ChatThemeData.glassBlurSigma,
-            sigmaY: ChatThemeData.glassBlurSigma,
-          ),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: baseSurface,
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: chatTheme.isDark
-                    ? [
-                        Colors.white.withValues(alpha: 0.09),
-                        Colors.white.withValues(alpha: 0.02),
-                      ]
-                    : [
-                        Colors.white.withValues(alpha: 0.42),
-                        Colors.white.withValues(alpha: 0.08),
-                      ],
-              ),
-              borderRadius: effectiveRadius,
-              border: effectiveBorder,
-            ),
-            child: child,
-          ),
-        ),
+        child: enableBlur
+            ? BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: ChatThemeData.glassBlurSigma,
+                  sigmaY: ChatThemeData.glassBlurSigma,
+                ),
+                child: innerContent,
+              )
+            : innerContent,
       ),
     );
   }

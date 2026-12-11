@@ -47,20 +47,43 @@ bool isDirectLocalFilePath(String path) {
   return path.isNotEmpty && !path.startsWith('content://');
 }
 
+final Map<String, ({bool exists, int checkedAtMs})> _localPathExistsCache = {};
+const int _localPathCacheTtlMs = 4000;
+
+/// Clears cached `existsSync` results (e.g. before running a manual invalid-file audit).
+void invalidateLocalPathExistsCache() {
+  _localPathExistsCache.clear();
+}
+
 /// Checks whether a single local path still exists on disk.
+/// Uses a short 4-second in-memory TTL cache to avoid blocking the UI thread with repeated
+/// synchronous disk/antivirus probes during 120Hz scrolling.
 /// Android `content://` URIs cannot be probed synchronously via `dart:io.File`, so they are treated as existing.
-bool checkLocalPathExistsSync(String path) {
+bool checkLocalPathExistsSync(String path, {bool bypassCache = false}) {
   if (path.isEmpty) {
     return false;
   }
   if (path.startsWith('content://')) {
     return true;
   }
-  try {
-    return File(path).existsSync();
-  } catch (_) {
-    return false;
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  if (!bypassCache) {
+    final cached = _localPathExistsCache[path];
+    if (cached != null && nowMs - cached.checkedAtMs < _localPathCacheTtlMs) {
+      return cached.exists;
+    }
   }
+  bool exists;
+  try {
+    exists = File(path).existsSync();
+  } catch (_) {
+    exists = false;
+  }
+  if (_localPathExistsCache.length > 512) {
+    _localPathExistsCache.clear();
+  }
+  _localPathExistsCache[path] = (exists: exists, checkedAtMs: nowMs);
+  return exists;
 }
 
 /// Checks whether a [ChatMessage]'s referenced local file(s) still exist on disk.

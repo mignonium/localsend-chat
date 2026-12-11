@@ -108,6 +108,7 @@ class InvalidFileScanReport {
 /// Scans [messages] for file/image records whose local paths no longer exist on disk.
 /// Does not mutate state or delete any files.
 InvalidFileScanReport scanInvalidFileMessages(List<ChatMessage> messages) {
+  invalidateLocalPathExistsCache();
   int invalidMessageCount = 0;
   int partialImageGroupCount = 0;
   int totalMissingPaths = 0;

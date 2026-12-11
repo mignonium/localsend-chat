@@ -14,6 +14,7 @@ import 'package:localsend_app/provider/selection/selected_sending_files_provider
 import 'package:localsend_app/provider/settings_provider.dart';
 import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/ip_helper.dart';
+import 'package:localsend_app/widget/chat/desktop_smooth_scroll.dart';
 import 'package:localsend_app/widget/dialogs/address_input_dialog.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -39,6 +40,7 @@ class ChatContactsSidebar extends StatefulWidget {
 
 class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _listController = ScrollController();
   bool _isScanning = false;
 
   @override
@@ -51,6 +53,7 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
   void dispose() {
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
+    _listController.dispose();
     super.dispose();
   }
 
@@ -397,31 +400,36 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
 
           // Unified contacts / sessions list
           Expanded(
-            child: ListView.builder(
-              physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-              padding: const EdgeInsets.fromLTRB(8, 2, 8, 16),
-              itemCount: filteredPeers.length,
-              itemBuilder: (context, index) {
-                final entry = filteredPeers[index];
-                final isSelected = widget.selectedPeerFingerprint == entry.device.fingerprint;
-                return _TelegramContactRow(
-                  entry: entry,
-                  isSelected: isSelected,
-                  accentColor: accent,
-                  sentGradient: sentGradient,
-                  onTap: () => widget.onSelectPeer(entry),
-                  onRename: entry.isSelf
-                      ? null
-                      : () => unawaited(
-                          showRenamePeerDialog(
-                            context,
-                            ref,
-                            device: entry.device,
-                            currentName: entry.displayName,
+            child: DesktopSmoothScroll(
+              controller: _listController,
+              reverse: false,
+              child: ListView.builder(
+                controller: _listController,
+                physics: platformChatScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(8, 2, 8, 16),
+                itemCount: filteredPeers.length,
+                itemBuilder: (context, index) {
+                  final entry = filteredPeers[index];
+                  final isSelected = widget.selectedPeerFingerprint == entry.device.fingerprint;
+                  return _TelegramContactRow(
+                    entry: entry,
+                    isSelected: isSelected,
+                    accentColor: accent,
+                    sentGradient: sentGradient,
+                    onTap: () => widget.onSelectPeer(entry),
+                    onRename: entry.isSelf
+                        ? null
+                        : () => unawaited(
+                            showRenamePeerDialog(
+                              context,
+                              ref,
+                              device: entry.device,
+                              currentName: entry.displayName,
+                            ),
                           ),
-                        ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ],
@@ -535,7 +543,7 @@ class _TelegramContactRow extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 14.5,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.w700,
                                 color: chatTheme.primaryText,
                                 height: 1.2,
                               ),

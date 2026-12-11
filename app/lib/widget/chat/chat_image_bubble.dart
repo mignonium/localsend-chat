@@ -107,7 +107,8 @@ class _ChatImageBubbleState extends State<ChatImageBubble> {
                 child: IgnorePointer(
                   ignoring: !_hovering,
                   child: ChatGlassContainer(
-                    colorOverride: const Color(0xB3141820),
+                    enableBlur: false,
+                    colorOverride: const Color(0xCC141820),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 0.6),
                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
@@ -270,6 +271,7 @@ class _SingleImageView extends StatelessWidget {
                 File(path),
                 fit: BoxFit.cover,
                 cacheWidth: 640,
+                gaplessPlayback: true,
                 errorBuilder: (_, _, _) => const _ExpiredImageBox(width: 220, height: 150),
               ),
             ),
@@ -322,7 +324,8 @@ class _CompactRowImages extends StatelessWidget {
   }
 }
 
-/// Compact rounded collage grid for batches of 4 or more images (2x2 for 4, 3-col for 5+).
+/// Compact rounded collage grid for batches of 4 or more images (2x2 for 4, 3-col mosaic for 5+).
+/// Automatically stretches trailing rows (e.g. 5 images = 3 + 2 wide tiles) so there is never an empty gap.
 class _ImageGridCollage extends StatelessWidget {
   final String messageId;
   final List<String> paths;
@@ -340,8 +343,8 @@ class _ImageGridCollage extends StatelessWidget {
     const maxVisible = 9;
     final visibleCount = paths.length > maxVisible ? maxVisible : paths.length;
     final overflowCount = paths.length - maxVisible;
-    final gridWidth = crossAxisCount == 2 ? 256.0 : 270.0;
-    final tileSize = (gridWidth - spacing * (crossAxisCount - 1)) / crossAxisCount;
+    final gridWidth = crossAxisCount == 2 ? 256.0 : 276.0;
+    final baseTileHeight = (gridWidth - spacing * (crossAxisCount - 1)) / crossAxisCount;
     final rows = (visibleCount / crossAxisCount).ceil();
 
     return Container(
@@ -357,28 +360,33 @@ class _ImageGridCollage extends StatelessWidget {
           children: [
             for (int row = 0; row < rows; row++) ...[
               if (row > 0) const SizedBox(height: spacing),
-              Row(
-                children: [
-                  for (int col = 0; col < crossAxisCount; col++) ...[
-                    if (col > 0) const SizedBox(width: spacing),
-                    () {
-                      final idx = row * crossAxisCount + col;
-                      if (idx >= visibleCount) {
-                        return SizedBox(width: tileSize, height: tileSize);
-                      }
-                      final isLastWithOverflow = idx == maxVisible - 1 && overflowCount > 0;
-                      return _GridImageTile(
-                        messageId: messageId,
-                        path: paths[idx],
-                        allPaths: paths,
-                        index: idx,
-                        size: tileSize,
-                        overflowCount: isLastWithOverflow ? overflowCount : 0,
-                      );
-                    }(),
+              () {
+                final startIdx = row * crossAxisCount;
+                final remaining = visibleCount - startIdx;
+                final colsInRow = remaining >= crossAxisCount ? crossAxisCount : remaining;
+                final tileWidth = (gridWidth - spacing * (colsInRow - 1)) / colsInRow;
+                final tileHeight = colsInRow == 1 ? baseTileHeight * 1.22 : (colsInRow == 2 && crossAxisCount == 3 ? baseTileHeight * 1.12 : baseTileHeight);
+                return Row(
+                  children: [
+                    for (int col = 0; col < colsInRow; col++) ...[
+                      if (col > 0) const SizedBox(width: spacing),
+                      () {
+                        final idx = startIdx + col;
+                        final isLastWithOverflow = idx == maxVisible - 1 && overflowCount > 0;
+                        return _GridImageTile(
+                          messageId: messageId,
+                          path: paths[idx],
+                          allPaths: paths,
+                          index: idx,
+                          width: tileWidth,
+                          height: tileHeight,
+                          overflowCount: isLastWithOverflow ? overflowCount : 0,
+                        );
+                      }(),
+                    ],
                   ],
-                ],
-              ),
+                );
+              }(),
             ],
           ],
         ),
@@ -392,7 +400,8 @@ class _GridImageTile extends StatelessWidget {
   final String path;
   final List<String> allPaths;
   final int index;
-  final double size;
+  final double width;
+  final double height;
   final int overflowCount;
 
   const _GridImageTile({
@@ -400,9 +409,12 @@ class _GridImageTile extends StatelessWidget {
     required this.path,
     required this.allPaths,
     required this.index,
-    required this.size,
+    double? size,
+    double? width,
+    double? height,
     this.overflowCount = 0,
-  });
+  }) : width = width ?? size ?? 90,
+       height = height ?? size ?? 90;
 
   @override
   Widget build(BuildContext context) {
@@ -414,8 +426,8 @@ class _GridImageTile extends StatelessWidget {
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: SizedBox(
-          width: size,
-          height: size,
+          width: width,
+          height: height,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -425,7 +437,8 @@ class _GridImageTile extends StatelessWidget {
                     ? Image.file(
                         File(path),
                         fit: BoxFit.cover,
-                        cacheWidth: 360,
+                        cacheWidth: 420,
+                        gaplessPlayback: true,
                         errorBuilder: (_, _, _) => Container(
                           color: chatTheme.expiredBackground,
                           alignment: Alignment.center,

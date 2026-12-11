@@ -29,14 +29,22 @@ ThemeData _getLocalSendTheme(ColorMode colorMode, Color customColor, Brightness 
   );
 
   // https://github.com/localsend/localsend/issues/52
+  // Use 'Microsoft YaHei' (not 'Microsoft YaHei UI') with explicit fallbacks on Windows zh-CN
+  // to prevent DirectWrite per-glyph fallback mismatches (e.g. thin/misaligned '传').
   final String? fontFamily;
+  final List<String>? fontFamilyFallback;
   if (checkPlatform([TargetPlatform.windows])) {
     fontFamily = switch (LocaleSettings.currentLocale) {
       AppLocale.ja => 'Yu Gothic UI',
       AppLocale.ko => 'Malgun Gothic',
-      AppLocale.zhCn => 'Microsoft YaHei UI',
-      AppLocale.zhHk || AppLocale.zhTw => 'Microsoft JhengHei UI',
+      AppLocale.zhCn => 'Microsoft YaHei',
+      AppLocale.zhHk || AppLocale.zhTw => 'Microsoft JhengHei',
       _ => 'Segoe UI Variable Display',
+    };
+    fontFamilyFallback = switch (LocaleSettings.currentLocale) {
+      AppLocale.zhCn => const ['Microsoft YaHei UI', 'DengXian', 'Segoe UI'],
+      AppLocale.zhHk || AppLocale.zhTw => const ['Microsoft JhengHei UI', 'Microsoft YaHei', 'Segoe UI'],
+      _ => null,
     };
   } else if (checkPlatform([TargetPlatform.linux])) {
     fontFamily = switch (LocaleSettings.currentLocale) {
@@ -46,8 +54,10 @@ ThemeData _getLocalSendTheme(ColorMode colorMode, Color customColor, Brightness 
       AppLocale.zhHk || AppLocale.zhTw => 'Noto Sans CJK TC',
       _ => 'Noto Sans',
     };
+    fontFamilyFallback = null;
   } else {
     fontFamily = null;
+    fontFamilyFallback = null;
   }
 
   return ThemeData(
@@ -80,6 +90,7 @@ ThemeData _getLocalSendTheme(ColorMode colorMode, Color customColor, Brightness 
       ),
     ),
     fontFamily: fontFamily,
+    fontFamilyFallback: fontFamilyFallback,
   );
 }
 

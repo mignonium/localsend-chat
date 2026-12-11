@@ -23,6 +23,7 @@ import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/util/chat_clipboard_helper.dart';
 import 'package:localsend_app/util/chat_drop_helper.dart';
+import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/chat_search_helper.dart';
 import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
@@ -33,6 +34,7 @@ import 'package:localsend_app/widget/chat/chat_clipboard_preview_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_filter_bar.dart';
 import 'package:localsend_app/widget/chat/chat_invalid_files_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_message_bubble.dart';
+import 'package:localsend_app/widget/chat/desktop_smooth_scroll.dart';
 import 'package:localsend_app/widget/chat/telegram_wallpaper.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:localsend_isolates/model/session_status.dart';
@@ -634,6 +636,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
   }
 
   Future<void> _cleanupInvalidFiles() async {
+    invalidateLocalPathExistsCache();
     final currentMessages = ref.read(chatProvider).messagesFor(widget.peerFingerprint);
     final report = scanInvalidFileMessages(currentMessages);
     final confirmed = await showInvalidFileAuditDialog(
@@ -708,19 +711,20 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final accentColor = activePreset.accentColor(isDark);
     final sentBubbleColors = activePreset.sentBubbleColors(isDark);
     final chatState = ref.watch(chatProvider);
-    final nearbyDevices = ref.watch(nearbyDevicesProvider).allDevices;
-    final favorites = ref.watch(favoritesProvider);
-    final serverSession = ref.watch(serverProvider)?.session;
-    final transferProgress = ref.watch(fileTransferProvider);
+    final onlineDevice = ref.watch(nearbyDevicesProvider.select((s) => s.allDevices[widget.peerFingerprint]));
+    final favoriteEntry = ref.watch(
+      favoritesProvider.select((list) => list.firstWhereOrNull((f) => f.fingerprint == widget.peerFingerprint)),
+    );
+    final serverSession = ref.watch(serverProvider.select((s) => s?.session));
 
     final isSelf = isLocalSelfFingerprint(widget.peerFingerprint);
-    final onlineDevice = nearbyDevices[widget.peerFingerprint];
     final isOnline = isSelf || onlineDevice != null;
-    final peerDevice = _resolveTargetDevice(nearbyDevices, chatState);
-    final favoriteEntry = favorites.firstWhereOrNull((f) => f.fingerprint == widget.peerFingerprint);
+    final peerDevice = isSelf
+        ? localSelfDevice
+        : (onlineDevice ?? chatState.peers[widget.peerFingerprint]?.toDevice() ?? widget.initialDevice ?? localSelfDevice);
     final peerTitle = isSelf ? localSelfAlias : (favoriteEntry?.alias ?? peerDevice.alias);
 
-    // Check if files are currently being silently received from this peer.
+    // Check if files are currently being silently received from this peer (only watch transfer ticks when active).
     double? activeReceiveProgress;
     int activeReceiveCount = 0;
     if (serverSession != null &&
@@ -728,6 +732,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
         !isSelf &&
         (serverSession.sender.fingerprint == widget.peerFingerprint ||
             (serverSession.sender.fingerprint.isEmpty && widget.peerFingerprint == anonymousWebFingerprint))) {
+      final transferProgress = ref.watch(fileTransferProvider);
       int totalBytes = 0;
       int receivedBytes = 0;
       for (final f in serverSession.files.values) {
@@ -776,6 +781,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
             // 0. Authentic Telegram SVG pattern / custom wallpaper background
             Positioned.fill(
               child: TelegramWallpaper(
+                key: ValueKey('${activePreset.id}-${appearance.customWallpaperPath ?? ''}'),
                 preset: activePreset,
                 isDark: isDark,
                 customWallpaperPath: appearance.customWallpaperPath,
@@ -806,16 +812,20 @@ class _ChatPageState extends State<ChatPage> with Refena {
                         });
                       },
                     )
-                  : ListView.builder(
+                  : DesktopSmoothScroll(
                       controller: _scrollController,
                       reverse: true,
-                      physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-                      padding: EdgeInsets.only(
-                        top: headerTotalHeight + 12,
-                        bottom: listBottomPadding,
-                      ),
-                      itemCount: filteredMessages.length,
-                      itemBuilder: (context, reversedIndex) {
+                      child: ListView.builder(
+                        controller: _scrollController,
+                        reverse: true,
+                        physics: platformChatScrollPhysics(),
+                        cacheExtent: 600,
+                        padding: EdgeInsets.only(
+                          top: headerTotalHeight + 12,
+                          bottom: listBottomPadding,
+                        ),
+                        itemCount: filteredMessages.length,
+                        itemBuilder: (context, reversedIndex) {
                         final chronologicalIndex = filteredMessages.length - 1 - reversedIndex;
                         final message = filteredMessages[chronologicalIndex];
                         final prevMessage = chronologicalIndex > 0 ? filteredMessages[chronologicalIndex - 1] : null;
@@ -892,6 +902,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
                         );
                       },
                     ),
+                  ),
             ),
 
             // 2. Telegram Floating Liquid Glass top pills + segmented filter + collapsible search + pinned banner
@@ -958,7 +969,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
                                               fontSize: 14.5,
-                                              fontWeight: FontWeight.w600,
+                                              fontWeight: FontWeight.w700,
                                               color: chatTheme.primaryText,
                                               height: 1.18,
                                             ),
@@ -1093,6 +1104,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
                           ? Padding(
                               padding: const EdgeInsets.only(top: 7),
                               child: ChatGlassContainer(
+                                enableBlur: false,
                                 borderRadius: BorderRadius.circular(14),
                                 boxShadow: chatTheme.cardShadow,
                                 padding: const EdgeInsets.all(3),
@@ -1106,10 +1118,11 @@ class _ChatPageState extends State<ChatPage> with Refena {
                             )
                           : const SizedBox.shrink(),
                     ),
-                    // Translucent Segmented Control capsule
+                    // Translucent Segmented Control capsule (blur-free for crisp 120Hz scrolling)
                     Padding(
                       padding: const EdgeInsets.only(top: 7),
                       child: ChatGlassContainer(
+                        enableBlur: false,
                         borderRadius: BorderRadius.circular(13),
                         padding: const EdgeInsets.all(2),
                         child: ChatSegmentedControl(
@@ -1155,6 +1168,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
                 right: 16,
                 bottom: listBottomPadding + 6,
                 child: ChatGlassContainer(
+                  enableBlur: false,
                   borderRadius: BorderRadius.circular(22),
                   boxShadow: chatTheme.floatingBarShadow,
                   child: Material(

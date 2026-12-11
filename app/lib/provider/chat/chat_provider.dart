@@ -519,6 +519,7 @@ class CleanupInvalidFileMessagesAction extends AsyncReduxActionWithResult<ChatSe
 
   @override
   Future<(ChatState, ChatFileCleanupResult)> reduce() async {
+    invalidateLocalPathExistsCache();
     final targetPeers = peerFingerprint != null ? [peerFingerprint!] : state.messagesByPeer.keys.toList();
     final nextByPeer = <String, List<ChatMessage>>{...state.messagesByPeer};
     int removedMessages = 0;

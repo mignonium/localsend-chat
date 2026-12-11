@@ -83,14 +83,15 @@ class ChatSegmentedControl extends StatelessWidget {
                     child: MouseRegion(
                       cursor: SystemMouseCursors.click,
                       child: Center(
-                        child: AnimatedDefaultTextStyle(
-                          duration: const Duration(milliseconds: 160),
+                        child: Text(
+                          tab.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 12,
-                            fontWeight: tab == selectedTab ? FontWeight.w600 : FontWeight.w500,
+                            fontWeight: tab == selectedTab ? FontWeight.w700 : FontWeight.w400,
                             color: tab == selectedTab ? chatTheme.primaryText : chatTheme.secondaryText,
                           ),
-                          child: Text(tab.label, maxLines: 1, overflow: TextOverflow.ellipsis),
                         ),
                       ),
                     ),
@@ -220,6 +221,7 @@ class ChatPinnedBanner extends StatelessWidget {
     final preview = buildPinnedMessagePreview(activeMessage);
 
     return ChatGlassContainer(
+      enableBlur: false,
       border: Border(
         bottom: BorderSide(
           color: chatTheme.glassBorder,
