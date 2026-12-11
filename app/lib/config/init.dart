@@ -13,6 +13,7 @@ import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/whats_new_page.dart';
 import 'package:localsend_app/provider/animation_provider.dart';
 import 'package:localsend_app/provider/app_arguments_provider.dart';
+import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/chat/chat_storage_repository.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
@@ -178,8 +179,9 @@ Future<RefenaContainer> preInit(List<String> args) async {
   // compatibility for Routerino. TODO: Remove Routerino
   Routerino.navigatorKey = container.read(navigationProvider).key;
 
-  // load persisted chat history and pending offline queues
+  // load persisted chat history, appearance theme, and pending offline queues
   await container.redux(chatProvider).dispatchAsync(LoadChatHistoryAction());
+  await container.redux(chatAppearanceProvider).dispatchAsync(LoadChatAppearanceAction());
 
   // initialize multi-threading
   await container.set(

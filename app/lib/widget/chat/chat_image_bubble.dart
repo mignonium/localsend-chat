@@ -4,13 +4,17 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
+import 'package:localsend_app/util/chat_share_helper.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/widget/chat/chat_image_preview_page.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// Renders single images and 4+ image batches (compact rounded collage grid)
-/// with no bubble background, 16px rounded corners, soft diffuse shadow, and
-/// Hero-animated fullscreen preview.
-class ChatImageBubble extends StatelessWidget {
+/// Telegram-style borderless image / multi-image collage bubble with:
+/// - 16px rounded corners + soft diffuse shadow
+/// - Bottom-right translucent dark timestamp + delivery checkmark pill ON TOP of the image
+/// - Desktop hover quick-action glass pill ("复制图片" & "分享")
+/// - Hero-animated fullscreen preview
+class ChatImageBubble extends StatefulWidget {
   final ChatMessage message;
 
   const ChatImageBubble({
@@ -19,25 +23,203 @@ class ChatImageBubble extends StatelessWidget {
   });
 
   @override
+  State<ChatImageBubble> createState() => _ChatImageBubbleState();
+}
+
+class _ChatImageBubbleState extends State<ChatImageBubble> {
+  bool _hovering = false;
+  bool _copiedFeedback = false;
+
+  Future<void> _handleCopyImage(String path) async {
+    final ok = await copyChatImageToClipboard(path);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _copiedFeedback = true);
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xE622262E),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            content: const Text('已复制图片到剪贴板', style: TextStyle(color: Colors.white, fontSize: 13)),
+            duration: const Duration(milliseconds: 1600),
+          ),
+        );
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+      if (mounted) {
+        setState(() => _copiedFeedback = false);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final paths = message.filePaths;
+    final paths = widget.message.filePaths;
     if (paths.isEmpty) {
       return const _ExpiredImageBox(width: 210, height: 140);
     }
 
+    final Widget mediaContent;
     if (paths.length >= imageGroupMergeThreshold) {
-      return _ImageGridCollage(messageId: message.id, paths: paths);
+      mediaContent = _ImageGridCollage(messageId: widget.message.id, paths: paths);
+    } else if (paths.length > 1) {
+      mediaContent = _CompactRowImages(messageId: widget.message.id, paths: paths);
+    } else {
+      mediaContent = _SingleImageView(
+        messageId: widget.message.id,
+        path: paths.first,
+        allPaths: paths,
+        index: 0,
+      );
     }
 
-    if (paths.length > 1) {
-      return _CompactRowImages(messageId: message.id, paths: paths);
-    }
+    final primaryPath = paths.first;
+    final primaryExists = checkLocalPathExistsSync(primaryPath);
+    final isDesktop = checkPlatformIsDesktop();
 
-    return _SingleImageView(
-      messageId: message.id,
-      path: paths.first,
-      allPaths: paths,
-      index: 0,
+    return MouseRegion(
+      onEnter: (_) {
+        if (isDesktop && !_hovering) setState(() => _hovering = true);
+      },
+      onExit: (_) {
+        if (_hovering) setState(() => _hovering = false);
+      },
+      child: Stack(
+        children: [
+          mediaContent,
+          // Bottom-right Telegram frosted time + checkmark badge over the image
+          Positioned(
+            right: 8,
+            bottom: 8,
+            child: IgnorePointer(
+              child: _ImageTimeBadge(message: widget.message),
+            ),
+          ),
+          // Desktop hover quick actions ("复制图片" & "分享")
+          if (isDesktop && primaryExists)
+            Positioned(
+              top: 8,
+              right: 8,
+              child: AnimatedOpacity(
+                opacity: _hovering ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 150),
+                child: IgnorePointer(
+                  ignoring: !_hovering,
+                  child: ChatGlassContainer(
+                    colorOverride: const Color(0xB3141820),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.16), width: 0.6),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _MiniImageActionButton(
+                          icon: _copiedFeedback ? LucideIcons.check : LucideIcons.copy,
+                          tooltip: _copiedFeedback ? '已复制图片' : '复制图片',
+                          color: _copiedFeedback ? const Color(0xFF30D158) : Colors.white,
+                          onTap: () => _handleCopyImage(primaryPath),
+                        ),
+                        _MiniImageActionButton(
+                          icon: LucideIcons.share2,
+                          tooltip: '分享',
+                          color: Colors.white,
+                          onTap: () => shareChatMessage(widget.message),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ImageTimeBadge extends StatelessWidget {
+  final ChatMessage message;
+
+  const _ImageTimeBadge({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    final local = message.timestamp.toLocal();
+    final timeStr = '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.54),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (message.isFavorite) ...[
+            const Icon(LucideIcons.star, size: 10, color: Color(0xFFFFD60A)),
+            const SizedBox(width: 3),
+          ],
+          Text(
+            timeStr,
+            style: const TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w500,
+              color: Colors.white,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (message.isSent) ...[
+            const SizedBox(width: 3),
+            Icon(
+              switch (message.status) {
+                ChatMessageStatus.success => LucideIcons.checkCheck,
+                ChatMessageStatus.sending => LucideIcons.check,
+                ChatMessageStatus.pendingOffline => LucideIcons.clock,
+                ChatMessageStatus.failed => LucideIcons.circleAlert,
+              },
+              size: 12,
+              color: message.status == ChatMessageStatus.failed
+                  ? const Color(0xFFFF6961)
+                  : (message.status == ChatMessageStatus.pendingOffline ? const Color(0xFFFFB340) : Colors.white),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniImageActionButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _MiniImageActionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(icon, size: 14, color: color),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -67,10 +249,10 @@ class _SingleImageView extends StatelessWidget {
 
     return Container(
       constraints: const BoxConstraints(
-        maxWidth: 256,
-        maxHeight: 320,
-        minWidth: 110,
-        minHeight: 90,
+        maxWidth: 264,
+        maxHeight: 330,
+        minWidth: 118,
+        minHeight: 96,
       ),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(ChatThemeData.mediaRadius),
@@ -111,7 +293,7 @@ class _CompactRowImages extends StatelessWidget {
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
     const spacing = 3.0;
-    final tileSize = paths.length == 2 ? 124.0 : 86.0;
+    final tileSize = paths.length == 2 ? 128.0 : 88.0;
 
     return Container(
       decoration: BoxDecoration(
@@ -158,7 +340,7 @@ class _ImageGridCollage extends StatelessWidget {
     const maxVisible = 9;
     final visibleCount = paths.length > maxVisible ? maxVisible : paths.length;
     final overflowCount = paths.length - maxVisible;
-    final gridWidth = crossAxisCount == 2 ? 250.0 : 264.0;
+    final gridWidth = crossAxisCount == 2 ? 256.0 : 270.0;
     final tileSize = (gridWidth - spacing * (crossAxisCount - 1)) / crossAxisCount;
     final rows = (visibleCount / crossAxisCount).ceil();
 

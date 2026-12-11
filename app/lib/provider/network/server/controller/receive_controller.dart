@@ -12,6 +12,7 @@ import 'package:localsend_app/pages/home_page.dart';
 import 'package:localsend_app/pages/progress_page.dart';
 import 'package:localsend_app/pages/receive_page.dart';
 import 'package:localsend_app/provider/app_arguments_provider.dart';
+import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
@@ -135,6 +136,65 @@ class ReceiveController {
           statuses: {for (final file in files.values) file.id: FileStatus.queue},
         );
 
+    final silentMode = server.ref.read(chatAppearanceProvider).silentReceiveMode;
+    final bool shouldSilentReceive = switch (silentMode) {
+      ChatSilentReceiveMode.all => true,
+      ChatSilentReceiveMode.favoritesOnly => senderFavorite != null,
+      ChatSilentReceiveMode.askEveryTime => false,
+    };
+
+    final message = server.getState().session?.message;
+    if (shouldSilentReceive) {
+      if (message != null) {
+        final activeSession = server.getState().session!;
+        await server.ref
+            .redux(receiveHistoryProvider)
+            .dispatchAsync(
+              AddHistoryEntryAction(
+                entryId: const Uuid().v4(),
+                fileName: message,
+                fileType: FileType.text,
+                path: null,
+                savedToGallery: false,
+                isMessage: true,
+                fileSize: utf8.encode(message).length,
+                senderAlias: activeSession.senderAlias,
+                timestamp: DateTime.now().toUtc(),
+              ),
+            );
+
+        final peerFp = _resolvePeerFingerprint(activeSession);
+        final url = extractFirstUrl(message);
+        await _safeDispatchChat(
+          AddChatMessageAction(
+            ChatMessage(
+              id: const Uuid().v4(),
+              peerFingerprint: peerFp,
+              direction: ChatDirection.received,
+              type: url != null ? ChatMessageType.link : ChatMessageType.text,
+              content: [message],
+              fileName: null,
+              fileSize: utf8.encode(message).length,
+              timestamp: DateTime.now().toUtc(),
+              status: ChatMessageStatus.success,
+              linkMeta: url != null ? ChatLinkMeta(url: url) : null,
+            ),
+            peerInfo: _buildPeerInfo(activeSession, peerFp),
+          ),
+        );
+
+        // Silently complete message handshake with 204 (no ReceivePage popup).
+        await acceptFileRequest({});
+        return;
+      }
+
+      // Silently accept all incoming files directly into the chat stream (no ReceivePage / ProgressPage popup).
+      await acceptFileRequest({
+        for (final f in files.values) f.id: f.fileName,
+      });
+      return;
+    }
+
     bool quickSave = settings.quickSave && server.getState().session?.isMessageRequest != true;
     final quickSaveFromFavorites = settings.quickSaveFromFavorites && server.getState().session?.isMessageRequest != true;
     if (quickSaveFromFavorites && senderFavorite != null) {
@@ -167,7 +227,6 @@ class ReceiveController {
       await showFromTray();
     }
 
-    final message = server.getState().session?.message;
     if (message != null) {
       final activeSession = server.getState().session!;
       // Message already received
@@ -475,37 +534,51 @@ class ReceiveController {
         ),
       );
       final settings = server.ref.read(settingsProvider);
-      // Only auto-close fully successful sessions: a failed file may still be
-      // retried by the sender (e.g. after a checksum mismatch), which requires
-      // the session to stay open.
-      bool quickSave = settings.quickSave && !hasError && server.getState().session?.isMessageRequest != true;
-      final quickSaveFromFavorites = settings.quickSaveFromFavorites && !hasError && server.getState().session?.isMessageRequest != true;
-      if (quickSaveFromFavorites && session.sender.fingerprint.isNotEmpty) {
-        final bool isFavorite = server.ref.read(favoritesProvider).any((e) => e.fingerprint == session.sender.fingerprint);
-        if (isFavorite) {
-          quickSave = true;
-        }
-      }
-      if (quickSave) {
-        // close the session **after** the response has been sent
+      final silentMode = server.ref.read(chatAppearanceProvider).silentReceiveMode;
+      final bool isFavoriteSender =
+          session.sender.fingerprint.isNotEmpty && server.ref.read(favoritesProvider).any((e) => e.fingerprint == session.sender.fingerprint);
+      final bool shouldSilentReceive = switch (silentMode) {
+        ChatSilentReceiveMode.all => true,
+        ChatSilentReceiveMode.favoritesOnly => isFavoriteSender,
+        ChatSilentReceiveMode.askEveryTime => false,
+      };
+
+      if (shouldSilentReceive && !hasError && server.getState().session?.isMessageRequest != true) {
+        // Silently close the completed session without hijacking navigation or popping OpenFileDialog.
         Future.delayed(Duration.zero, () {
           closeSession();
-          _logger.info('Closing session');
-
-          // ignore: use_build_context_synchronously, discarded_futures
-          Routerino.context.pushRootImmediately(() => const HomePage(initialTab: HomeTab.receive, appStart: false));
-
-          // open the dialog to open file instantly
-          if (filePath != null && filePath.isNotEmpty) {
-            // ignore: discarded_futures
-            OpenFileDialog.open(
-              Routerino.context, // ignore: use_build_context_synchronously
-              filePath: filePath,
-              fileType: fileType,
-              openGallery: event.savedToGallery,
-            );
-          }
+          _logger.info('Silently closed completed receive session');
         });
+      } else {
+        // Only auto-close fully successful sessions: a failed file may still be
+        // retried by the sender (e.g. after a checksum mismatch), which requires
+        // the session to stay open.
+        bool quickSave = settings.quickSave && !hasError && server.getState().session?.isMessageRequest != true;
+        final quickSaveFromFavorites = settings.quickSaveFromFavorites && !hasError && server.getState().session?.isMessageRequest != true;
+        if (quickSaveFromFavorites && isFavoriteSender) {
+          quickSave = true;
+        }
+        if (quickSave) {
+          // close the session **after** the response has been sent
+          Future.delayed(Duration.zero, () {
+            closeSession();
+            _logger.info('Closing session');
+
+            // ignore: use_build_context_synchronously, discarded_futures
+            Routerino.context.pushRootImmediately(() => const HomePage(initialTab: HomeTab.receive, appStart: false));
+
+            // open the dialog to open file instantly
+            if (filePath != null && filePath.isNotEmpty) {
+              // ignore: discarded_futures
+              OpenFileDialog.open(
+                Routerino.context, // ignore: use_build_context_synchronously
+                filePath: filePath,
+                fileType: fileType,
+                openGallery: event.savedToGallery,
+              );
+            }
+          });
+        }
       }
       _logger.info('Received all files.');
     }

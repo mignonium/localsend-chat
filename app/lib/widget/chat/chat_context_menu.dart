@@ -5,7 +5,9 @@ import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 enum ChatContextMenuAction {
+  copyImage,
   copy,
+  share,
   openFolder,
   togglePin,
   toggleFavorite,
@@ -24,15 +26,33 @@ Future<ChatContextMenuAction?> showChatFrostedContextMenu({
   final chatTheme = ChatThemeData.of(context);
   final screenSize = MediaQuery.sizeOf(context);
   final primaryPath = message.primaryPath;
-  final canOpenFolder = message.isFileBased && primaryPath != null && checkLocalPathExistsSync(primaryPath);
+  final fileExists = primaryPath != null && checkLocalPathExistsSync(primaryPath);
+  final canOpenFolder = message.isFileBased && fileExists;
+  final isImageMessage =
+      (message.type == ChatMessageType.image || message.type == ChatMessageType.imageGroup) && fileExists;
+  final canShare = !message.isFileBased || fileExists;
 
   final items = <_MenuItemSpec>[
+    if (isImageMessage)
+      _MenuItemSpec(
+        action: ChatContextMenuAction.copyImage,
+        icon: LucideIcons.image,
+        label: '复制图片',
+        color: chatTheme.accentBlue,
+      ),
     _MenuItemSpec(
       action: ChatContextMenuAction.copy,
       icon: LucideIcons.copy,
       label: message.isFileBased ? '复制路径' : '复制',
       color: chatTheme.primaryText,
     ),
+    if (canShare)
+      _MenuItemSpec(
+        action: ChatContextMenuAction.share,
+        icon: LucideIcons.share2,
+        label: '分享 / 转发',
+        color: chatTheme.primaryText,
+      ),
     if (canOpenFolder)
       _MenuItemSpec(
         action: ChatContextMenuAction.openFolder,

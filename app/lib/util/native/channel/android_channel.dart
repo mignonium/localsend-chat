@@ -88,6 +88,20 @@ Future<void> openGallery() async {
   await _methodChannel.invokeMethod('openGallery');
 }
 
+/// Copies a local image file (or content:// URI) onto the Android system clipboard as an image URI
+/// so other apps (WeChat, QQ, Telegram, Notes, etc.) can paste it directly as an image.
+Future<bool> copyImageToClipboardAndroid(String filePath) async {
+  try {
+    return await _methodChannel.invokeMethod<bool>('copyImageToClipboard', {
+          'path': filePath,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not copy image to clipboard on Android', e);
+    return false;
+  }
+}
+
 @MappableClass()
 class PickDirectoryResult with PickDirectoryResultMappable {
   final String directoryUri;

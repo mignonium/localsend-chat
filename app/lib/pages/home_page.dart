@@ -1,22 +1,26 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/config/init.dart';
-import 'package:localsend_app/config/theme.dart';
 import 'package:localsend_app/gen/strings.g.dart';
+import 'package:localsend_app/model/chat/local_self_device.dart';
+import 'package:localsend_app/pages/chat_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
-import 'package:localsend_app/pages/tabs/receive_tab.dart';
-import 'package:localsend_app/pages/tabs/send_tab.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
+import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
+import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
-import 'package:localsend_app/provider/tv_provider.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
-import 'package:localsend_app/widget/responsive_builder.dart';
-import 'package:localsend_app/widget/tv_focus_ring.dart';
-import 'package:localsend_app/widget/tv_side_menu_focus.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/widget/chat/chat_contacts_sidebar.dart';
+import 'package:localsend_isolates/model/device.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
+/// Kept for full backwards compatibility with CLI arguments, share intents, and existing tests.
 enum HomeTab {
   receive(Icons.wifi),
   send(Icons.send),
@@ -39,6 +43,10 @@ enum HomeTab {
   }
 }
 
+/// Unified Telegram-style Contacts + Chat Master-Detail shell.
+/// - Desktop (`>= 760px`): Left contacts sidebar + Right embedded `ChatPage`.
+/// - Mobile (`< 760px`): Contacts list home; tapping a contact pushes full-screen `ChatPage`.
+/// - Automatically triggers LAN discovery on startup and app resume, with zero Receive/Send tabs.
 class HomePage extends StatefulWidget {
   final HomeTab initialTab;
 
@@ -56,174 +64,194 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with Refena {
+class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver {
+  String _selectedPeerFp = localSelfFingerprint;
+  Device? _manualDevice;
   bool _dragAndDropIndicator = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     ensureRef((ref) async {
       ref.redux(homePageControllerProvider).dispatch(ChangeTabAction(widget.initialTab));
       await postInit(context, ref, widget.appStart);
+      if (mounted) {
+        unawaited(_refreshLanDiscovery());
+      }
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshLanDiscovery());
+    }
+  }
+
+  Future<void> _refreshLanDiscovery() async {
+    try {
+      await ref.global.dispatchAsync(StartSmartScan());
+    } catch (_) {
+      // Safe fallback when discovery providers are unavailable in isolated tests.
+    }
+  }
+
+  void _openPeer({
+    required bool isSplitView,
+    required String peerFingerprint,
+    Device? device,
+  }) {
+    final pendingFiles = ref.read(selectedSendingFilesProvider);
+    if (isSplitView) {
+      setState(() {
+        _selectedPeerFp = peerFingerprint;
+        _manualDevice = device;
+      });
+      return;
+    }
+
+    unawaited(
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChatPage(
+            peerFingerprint: peerFingerprint,
+            initialDevice: device,
+            initialFiles: pendingFiles,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     Translations.of(context); // rebuild on locale change
     final vm = context.watch(homePageControllerProvider);
+    final peers = ref.watch(chatPeersProvider);
+    final pendingFiles = ref.watch(selectedSendingFilesProvider);
+    final chatTheme = ChatThemeData.of(context);
 
-    return DropTarget(
-      onDragEntered: (_) {
-        setState(() {
-          _dragAndDropIndicator = true;
-        });
-      },
-      onDragExited: (_) {
-        setState(() {
-          _dragAndDropIndicator = false;
-        });
-      },
-      onDragDone: (event) async {
-        // the drop may contain a mix of files and directories
-        final droppedDirectories = event.files.where((file) => Directory(file.path).existsSync()).toList();
-        final droppedFiles = event.files.where((file) => !Directory(file.path).existsSync()).toList();
+    if (vm.currentTab == HomeTab.settings) {
+      return Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => vm.changeTab(HomeTab.receive),
+          ),
+          title: Text(t.settingsTab.title),
+        ),
+        body: const SettingsTab(),
+      );
+    }
 
-        for (final directory in droppedDirectories) {
-          await ref.redux(selectedSendingFilesProvider).dispatchAsync(AddDirectoryAction(directory.path));
-        }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isSplitView = constraints.maxWidth >= 760;
+        final selectedEntry = peers.firstWhereOrNull((p) => p.device.fingerprint == _selectedPeerFp);
+        final activeDevice = selectedEntry?.device ?? _manualDevice;
 
-        if (droppedFiles.isNotEmpty) {
-          await ref
-              .redux(selectedSendingFilesProvider)
-              .dispatchAsync(
-                AddFilesAction(
-                  files: droppedFiles,
-                  converter: CrossFileConverters.convertXFile,
+        final sidebar = ChatContactsSidebar(
+          selectedPeerFingerprint: isSplitView ? _selectedPeerFp : null,
+          onSelectPeer: (entry) => _openPeer(
+            isSplitView: isSplitView,
+            peerFingerprint: entry.device.fingerprint,
+            device: entry.device,
+          ),
+          onConnectManualDevice: (device) => _openPeer(
+            isSplitView: isSplitView,
+            peerFingerprint: device.fingerprint,
+            device: device,
+          ),
+        );
+
+        Widget content;
+        if (isSplitView) {
+          content = Scaffold(
+            body: Row(
+              children: [
+                SizedBox(
+                  width: 312,
+                  child: sidebar,
                 ),
-              );
+                VerticalDivider(
+                  width: 0.6,
+                  thickness: 0.6,
+                  color: chatTheme.dividerColor,
+                ),
+                Expanded(
+                  child: ChatPage(
+                    key: ValueKey('split-chat-$_selectedPeerFp'),
+                    peerFingerprint: _selectedPeerFp,
+                    initialDevice: activeDevice,
+                    initialFiles: pendingFiles,
+                    embedded: true,
+                  ),
+                ),
+              ],
+            ),
+          );
+        } else {
+          content = Scaffold(
+            body: sidebar,
+          );
         }
-        vm.changeTab(HomeTab.send);
-      },
-      child: ResponsiveBuilder(
-        builder: (sizingInformation) {
-          return Scaffold(
-            body: TvSideMenuFocus(
-              selectedIndex: vm.currentTab.index,
-              menu: sizingInformation.isMobile
-                  ? null
-                  : NavigationRail(
-                      selectedIndex: vm.currentTab.index,
-                      onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
-                      extended: sizingInformation.isDesktop,
-                      backgroundColor: Theme.of(context).cardColorWithElevation,
-                      leading: sizingInformation.isDesktop
-                          ? const Column(
-                              children: [
-                                SizedBox(height: 20),
-                                Text(
-                                  'LocalSend',
-                                  style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
-                                  textAlign: TextAlign.center,
-                                ),
-                                SizedBox(height: 20),
-                              ],
-                            )
-                          : null,
-                      destinations: HomeTab.values.map((tab) {
-                        return NavigationRailDestination(
-                          // The initial tab, not the current one: the tab is only set after the first frame.
-                          icon: _RailIcon(icon: tab.icon, autofocus: tab == widget.initialTab),
-                          label: Text(tab.label),
-                        );
-                      }).toList(),
+
+        // Keep desktop file drop on mobile-width or sidebar areas seamless without interfering with ChatPage's own DropTarget.
+        if (!checkPlatformIsDesktop() || isSplitView) {
+          return content;
+        }
+
+        return DropTarget(
+          onDragEntered: (_) => setState(() => _dragAndDropIndicator = true),
+          onDragExited: (_) => setState(() => _dragAndDropIndicator = false),
+          onDragDone: (event) async {
+            setState(() => _dragAndDropIndicator = false);
+            final droppedDirectories = event.files.where((file) => Directory(file.path).existsSync()).toList();
+            final droppedFiles = event.files.where((file) => !Directory(file.path).existsSync()).toList();
+
+            for (final directory in droppedDirectories) {
+              await ref.redux(selectedSendingFilesProvider).dispatchAsync(AddDirectoryAction(directory.path));
+            }
+            if (droppedFiles.isNotEmpty) {
+              await ref
+                  .redux(selectedSendingFilesProvider)
+                  .dispatchAsync(
+                    AddFilesAction(
+                      files: droppedFiles,
+                      converter: CrossFileConverters.convertXFile,
                     ),
-              page: SafeArea(
-                left: sizingInformation.isMobile,
-                child: Stack(
-                  children: [
-                    PageView(
-                      controller: vm.controller,
-                      physics: const NeverScrollableScrollPhysics(),
-                      children: const [
-                        ReceiveTab(),
-                        SendTab(),
-                        SettingsTab(),
+                  );
+            }
+          },
+          child: Stack(
+            children: [
+              content,
+              if (_dragAndDropIndicator)
+                Positioned.fill(
+                  child: Container(
+                    color: Theme.of(context).scaffoldBackgroundColor.withValues(alpha: 0.92),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.file_download, size: 84),
+                        const SizedBox(height: 18),
+                        Text(t.sendTab.placeItems, style: Theme.of(context).textTheme.titleLarge),
                       ],
                     ),
-                    if (_dragAndDropIndicator)
-                      Container(
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).scaffoldBackgroundColor,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.file_download, size: 128),
-                            const SizedBox(height: 30),
-                            Text(t.sendTab.placeItems, style: Theme.of(context).textTheme.titleLarge),
-                          ],
-                        ),
-                      ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-            bottomNavigationBar: sizingInformation.isMobile
-                ? NavigationBar(
-                    selectedIndex: vm.currentTab.index,
-                    onDestinationSelected: (index) => vm.changeTab(HomeTab.values[index]),
-                    destinations: HomeTab.values.map((tab) {
-                      return NavigationDestination(icon: Icon(tab.icon), label: tab.label);
-                    }).toList(),
-                  )
-                : null,
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// [NavigationRail] has no focus style, so on TV the icon draws the ring around the indicator it is centered in.
-class _RailIcon extends StatefulWidget {
-  final IconData icon;
-
-  /// On TV, focuses this item when the page opens with nothing focused, so that the first key press starts from the menu.
-  /// Otherwise the first Down goes to the topmost control, such as the History button of the Receive tab.
-  final bool autofocus;
-
-  const _RailIcon({required this.icon, required this.autofocus});
-
-  @override
-  State<_RailIcon> createState() => _RailIconState();
-}
-
-class _RailIconState extends State<_RailIcon> {
-  bool _didAutofocus = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (widget.autofocus && !_didAutofocus && context.ref.read(tvProvider)) {
-      _didAutofocus = true;
-      // The destination's ink well owns the focus node; like Focus.autofocus, this only applies if nothing else has focus.
-      FocusScope.of(context).autofocus(Focus.of(context));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      // The size of the Material 3 rail indicator, which is laid out the same size around the icon anyway.
-      width: 56,
-      height: 32,
-      child: TvFocusRing(
-        shape: const StadiumBorder(),
-        child: Center(child: Icon(widget.icon)),
-      ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

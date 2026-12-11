@@ -12,14 +12,19 @@ import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/model/chat/local_self_device.dart';
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/pages/chat_themes_page.dart';
+import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
+import 'package:localsend_app/provider/file_transfer_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
+import 'package:localsend_app/provider/network/server/server_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/util/chat_clipboard_helper.dart';
 import 'package:localsend_app/util/chat_drop_helper.dart';
 import 'package:localsend_app/util/chat_search_helper.dart';
+import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
@@ -28,22 +33,28 @@ import 'package:localsend_app/widget/chat/chat_clipboard_preview_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_filter_bar.dart';
 import 'package:localsend_app/widget/chat/chat_invalid_files_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_message_bubble.dart';
+import 'package:localsend_app/widget/chat/telegram_wallpaper.dart';
 import 'package:localsend_isolates/model/device.dart';
+import 'package:localsend_isolates/model/session_status.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
-/// macOS / iOS glassmorphism conversation page for transferring messages, images,
+/// Telegram Liquid Glass conversation page for transferring messages, images,
 /// files, links, offline queued items, and local personal memos (`local_self`).
 class ChatPage extends StatefulWidget {
   final String peerFingerprint;
   final Device? initialDevice;
   final List<CrossFile> initialFiles;
 
+  /// When `true` (e.g. inside the desktop split-view), hides the back button pill.
+  final bool embedded;
+
   const ChatPage({
     required this.peerFingerprint,
     this.initialDevice,
     this.initialFiles = const [],
+    this.embedded = false,
     super.key,
   });
 
@@ -64,6 +75,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
   bool _isDraggingFiles = false;
   bool _hasInputText = false;
   bool _searchExpanded = false;
+  bool _showScrollToBottom = false;
   ChatFilterTab _selectedTab = ChatFilterTab.all;
   int _pinnedBannerIndex = 0;
   String? _highlightedMessageId;
@@ -76,20 +88,59 @@ class _ChatPageState extends State<ChatPage> with Refena {
     _pendingAttachments = List<CrossFile>.from(widget.initialFiles);
     _inputController.addListener(_onInputChanged);
     _searchController.addListener(_onSearchChanged);
+    _scrollController.addListener(_onScrollChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleDesktopKeyEvent);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.redux(chatProvider).dispatch(SetActiveChatPeerAction(widget.peerFingerprint));
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.peerFingerprint != widget.peerFingerprint) {
+      _seenMessageIds.clear();
+      _capturedInitialMessages = false;
+      _pinnedBannerIndex = 0;
+      _highlightedMessageId = null;
+      _selectedTab = ChatFilterTab.all;
+      _searchController.clear();
+      _searchExpanded = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.redux(chatProvider).dispatch(SetActiveChatPeerAction(widget.peerFingerprint));
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    try {
+      if (ref.read(chatProvider).activePeerFingerprint == widget.peerFingerprint) {
+        ref.redux(chatProvider).dispatch(SetActiveChatPeerAction(null));
+      }
+    } catch (_) {}
     _highlightTimer?.cancel();
     _inputController.removeListener(_onInputChanged);
     _searchController.removeListener(_onSearchChanged);
+    _scrollController.removeListener(_onScrollChanged);
     _inputController.dispose();
     _searchController.dispose();
     _scrollController.dispose();
     _searchFocusNode.dispose();
     _inputFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollController.hasClients) return;
+    final shouldShow = _scrollController.offset > 220;
+    if (shouldShow != _showScrollToBottom) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
   }
 
   void _onSearchChanged() {
@@ -651,9 +702,16 @@ class _ChatPageState extends State<ChatPage> with Refena {
   @override
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
+    final isDark = chatTheme.isDark;
+    final appearance = ref.watch(chatAppearanceProvider);
+    final activePreset = appearance.preset;
+    final accentColor = activePreset.accentColor(isDark);
+    final sentBubbleColors = activePreset.sentBubbleColors(isDark);
     final chatState = ref.watch(chatProvider);
     final nearbyDevices = ref.watch(nearbyDevicesProvider).allDevices;
     final favorites = ref.watch(favoritesProvider);
+    final serverSession = ref.watch(serverProvider)?.session;
+    final transferProgress = ref.watch(fileTransferProvider);
 
     final isSelf = isLocalSelfFingerprint(widget.peerFingerprint);
     final onlineDevice = nearbyDevices[widget.peerFingerprint];
@@ -661,6 +719,26 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final peerDevice = _resolveTargetDevice(nearbyDevices, chatState);
     final favoriteEntry = favorites.firstWhereOrNull((f) => f.fingerprint == widget.peerFingerprint);
     final peerTitle = isSelf ? localSelfAlias : (favoriteEntry?.alias ?? peerDevice.alias);
+
+    // Check if files are currently being silently received from this peer.
+    double? activeReceiveProgress;
+    int activeReceiveCount = 0;
+    if (serverSession != null &&
+        serverSession.status == SessionStatus.sending &&
+        !isSelf &&
+        (serverSession.sender.fingerprint == widget.peerFingerprint ||
+            (serverSession.sender.fingerprint.isEmpty && widget.peerFingerprint == anonymousWebFingerprint))) {
+      int totalBytes = 0;
+      int receivedBytes = 0;
+      for (final f in serverSession.files.values) {
+        if (f.desiredName == null) continue;
+        activeReceiveCount++;
+        final sz = f.file.size;
+        totalBytes += sz;
+        receivedBytes += (transferProgress.getProgress(sessionId: serverSession.sessionId, fileId: f.file.id) * sz).round();
+      }
+      activeReceiveProgress = totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : 0.0;
+    }
 
     final allMessages = chatState.messagesFor(widget.peerFingerprint);
     final pinnedMessages = allMessages.where((m) => m.isPinned).toList().reversed.toList();
@@ -682,12 +760,12 @@ class _ChatPageState extends State<ChatPage> with Refena {
 
     final topInset = MediaQuery.viewPaddingOf(context).top;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-    const headerContentHeight = 56.0;
+    const headerPillHeight = 56.0;
     const segmentedBarHeight = 42.0;
-    final searchBarHeight = _searchExpanded ? 42.0 : 0.0;
-    final pinnedBannerHeight = pinnedMessages.isNotEmpty ? 48.0 : 0.0;
-    final headerTotalHeight = topInset + headerContentHeight + segmentedBarHeight + searchBarHeight + pinnedBannerHeight;
-    final listBottomPadding = (_pendingAttachments.isNotEmpty ? 132.0 : 90.0) + bottomInset;
+    final searchBarHeight = _searchExpanded ? 44.0 : 0.0;
+    final pinnedBannerHeight = pinnedMessages.isNotEmpty ? 50.0 : 0.0;
+    final headerTotalHeight = topInset + headerPillHeight + segmentedBarHeight + searchBarHeight + pinnedBannerHeight;
+    final listBottomPadding = (_pendingAttachments.isNotEmpty ? 132.0 : 94.0) + bottomInset;
 
     final isDesktop = checkPlatformIsDesktop();
 
@@ -695,7 +773,17 @@ class _ChatPageState extends State<ChatPage> with Refena {
       backgroundColor: chatTheme.scaffoldBackground,
       body: Stack(
         children: [
-            // 1. Scrollable message timeline (scrolls behind frosted top & bottom bars)
+            // 0. Authentic Telegram SVG pattern / custom wallpaper background
+            Positioned.fill(
+              child: TelegramWallpaper(
+                preset: activePreset,
+                isDark: isDark,
+                customWallpaperPath: appearance.customWallpaperPath,
+                patternOpacity: appearance.patternOpacity,
+              ),
+            ),
+
+            // 1. Scrollable message timeline (scrolls behind floating Liquid Glass pills)
             Positioned.fill(
               child: allMessages.isEmpty
                   ? _EmptyChatPlaceholder(
@@ -763,6 +851,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
                           groupedWithNext: groupedWithNext,
                           animateEntrance: shouldAnimate,
                           isHighlighted: _highlightedMessageId == message.id,
+                          sentBubbleGradient: sentBubbleColors,
                           onTogglePin: () {
                             unawaited(
                               ref
@@ -805,72 +894,111 @@ class _ChatPageState extends State<ChatPage> with Refena {
                     ),
             ),
 
-            // 2. Frosted glass macOS top navigation bar + collapsible search + segmented control + pinned banner
+            // 2. Telegram Floating Liquid Glass top pills + segmented filter + collapsible search + pinned banner
             Positioned(
               top: 0,
               left: 0,
               right: 0,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ChatGlassContainer(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: chatTheme.glassBorder,
-                        width: ChatThemeData.hairlineBorderWidth,
-                      ),
-                    ),
-                    padding: EdgeInsets.fromLTRB(8, topInset + 6, 8, 8),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(10, topInset + 8, 10, 0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
                       children: [
-                        SizedBox(
-                          height: headerContentHeight - 14,
-                          child: Row(
-                            children: [
-                              _GlassCircleIconButton(
-                                icon: LucideIcons.chevronLeft,
-                                tooltip: '返回',
-                                onPressed: () => Navigator.of(context).maybePop(),
-                              ),
-                              const SizedBox(width: 6),
-                              _PeerAvatarBadge(
-                                isSelf: isSelf,
-                                deviceType: peerDevice.deviceType,
-                                isOnline: isOnline,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                        if (!widget.embedded) ...[
+                          ChatGlassContainer(
+                            borderRadius: BorderRadius.circular(22),
+                            boxShadow: chatTheme.cardShadow,
+                            child: _GlassCircleIconButton(
+                              icon: LucideIcons.chevronLeft,
+                              tooltip: '返回',
+                              iconColor: chatTheme.primaryText,
+                              onPressed: () => Navigator.of(context).maybePop(),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        // Center floating device capsule pill (tap to rename device)
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: isSelf
+                                ? null
+                                : () => unawaited(
+                                    showRenamePeerDialog(
+                                      context,
+                                      ref,
+                                      device: peerDevice,
+                                      currentName: peerTitle,
+                                    ),
+                                  ),
+                            child: MouseRegion(
+                              cursor: isSelf ? SystemMouseCursors.basic : SystemMouseCursors.click,
+                              child: ChatGlassContainer(
+                                borderRadius: BorderRadius.circular(24),
+                                boxShadow: chatTheme.cardShadow,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                child: Row(
                                   children: [
-                                    Text(
-                                      peerTitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: chatTheme.primaryText,
-                                        height: 1.2,
+                                    _PeerAvatarBadge(
+                                      isSelf: isSelf,
+                                      deviceType: peerDevice.deviceType,
+                                      isOnline: isOnline,
+                                      accentOverride: accentColor,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            peerTitle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: chatTheme.primaryText,
+                                              height: 1.18,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 1),
+                                          _PeerSubtitleRow(
+                                            isSelf: isSelf,
+                                            isOnline: isOnline,
+                                            device: peerDevice,
+                                            pendingCount: pendingCount,
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    const SizedBox(height: 1),
-                                    _PeerSubtitleRow(
-                                      isSelf: isSelf,
-                                      isOnline: isOnline,
-                                      device: peerDevice,
-                                      pendingCount: pendingCount,
-                                    ),
+                                    if (!isSelf)
+                                      Icon(
+                                        LucideIcons.pencil,
+                                        size: 13,
+                                        color: chatTheme.secondaryText.withValues(alpha: 0.7),
+                                      ),
                                   ],
                                 ),
                               ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        // Right floating search & options pill group
+                        ChatGlassContainer(
+                          borderRadius: BorderRadius.circular(22),
+                          boxShadow: chatTheme.cardShadow,
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
                               _GlassCircleIconButton(
                                 icon: LucideIcons.search,
-                                iconSize: 18,
+                                iconSize: 17,
                                 iconColor: (_searchExpanded || _searchController.text.trim().isNotEmpty)
-                                    ? chatTheme.accentBlue
+                                    ? accentColor
                                     : chatTheme.primaryText,
                                 tooltip: _searchExpanded ? '收起搜索' : '搜索聊天记录',
                                 onPressed: _toggleSearchBar,
@@ -883,13 +1011,49 @@ class _ChatPageState extends State<ChatPage> with Refena {
                                   side: BorderSide(color: chatTheme.cardBorder, width: ChatThemeData.hairlineBorderWidth),
                                 ),
                                 onSelected: (value) {
-                                  if (value == 'cleanup') {
+                                  if (value == 'themes') {
+                                    unawaited(
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute<void>(builder: (_) => const ChatThemesPage()),
+                                      ),
+                                    );
+                                  } else if (value == 'rename' && !isSelf) {
+                                    unawaited(
+                                      showRenamePeerDialog(
+                                        context,
+                                        ref,
+                                        device: peerDevice,
+                                        currentName: peerTitle,
+                                      ),
+                                    );
+                                  } else if (value == 'cleanup') {
                                     unawaited(_cleanupInvalidFiles());
                                   } else if (value == 'clear') {
                                     unawaited(_confirmClearHistory());
                                   }
                                 },
                                 itemBuilder: (_) => [
+                                  PopupMenuItem<String>(
+                                    value: 'themes',
+                                    child: Row(
+                                      children: [
+                                        Icon(LucideIcons.palette, size: 15, color: accentColor),
+                                        const SizedBox(width: 10),
+                                        Text('浏览主题与壁纸', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
+                                      ],
+                                    ),
+                                  ),
+                                  if (!isSelf)
+                                    PopupMenuItem<String>(
+                                      value: 'rename',
+                                      child: Row(
+                                        children: [
+                                          Icon(LucideIcons.pencil, size: 15, color: chatTheme.primaryText),
+                                          const SizedBox(width: 10),
+                                          Text('修改设备备注名', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
+                                        ],
+                                      ),
+                                    ),
                                   PopupMenuItem<String>(
                                     value: 'cleanup',
                                     child: Row(
@@ -913,64 +1077,103 @@ class _ChatPageState extends State<ChatPage> with Refena {
                                 ],
                                 child: Padding(
                                   padding: const EdgeInsets.all(8),
-                                  child: Icon(LucideIcons.ellipsis, size: 19, color: chatTheme.primaryText),
+                                  child: Icon(LucideIcons.ellipsisVertical, size: 18, color: chatTheme.primaryText),
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        // Collapsible macOS Spotlight-style search bar
-                        AnimatedSize(
-                          duration: const Duration(milliseconds: 200),
-                          curve: Curves.easeOutCubic,
-                          child: _searchExpanded
-                              ? Padding(
-                                  padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
-                                  child: ChatSearchBar(
-                                    controller: _searchController,
-                                    focusNode: _searchFocusNode,
-                                    matchCount: hasActiveFilter ? filteredMessages.length : null,
-                                    onClear: () => _searchController.clear(),
-                                  ),
-                                )
-                              : const SizedBox.shrink(),
-                        ),
-                        // Persistent macOS Segmented Control
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
-                          child: ChatSegmentedControl(
-                            selectedTab: _selectedTab,
-                            onChanged: (tab) => setState(() => _selectedTab = tab),
-                          ),
-                        ),
                       ],
                     ),
-                  ),
-                  if (pinnedMessages.isNotEmpty)
-                    ChatPinnedBanner(
-                      pinnedMessages: pinnedMessages,
-                      activeIndex: _pinnedBannerIndex,
-                      onTapBanner: () => unawaited(_scrollToPinnedMessage(allMessages, pinnedMessages)),
-                      onUnpinActive: () {
-                        final safeIndex = _pinnedBannerIndex.clamp(0, pinnedMessages.length - 1);
-                        final activePinned = pinnedMessages[safeIndex];
-                        unawaited(
-                          ref
-                              .redux(chatProvider)
-                              .dispatchAsync(
-                                TogglePinChatMessageAction(
-                                  peerFingerprint: widget.peerFingerprint,
-                                  messageId: activePinned.id,
+                    // Collapsible Spotlight-style search bar pill
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      child: _searchExpanded
+                          ? Padding(
+                              padding: const EdgeInsets.only(top: 7),
+                              child: ChatGlassContainer(
+                                borderRadius: BorderRadius.circular(14),
+                                boxShadow: chatTheme.cardShadow,
+                                padding: const EdgeInsets.all(3),
+                                child: ChatSearchBar(
+                                  controller: _searchController,
+                                  focusNode: _searchFocusNode,
+                                  matchCount: hasActiveFilter ? filteredMessages.length : null,
+                                  onClear: () => _searchController.clear(),
                                 ),
                               ),
-                        );
-                      },
+                            )
+                          : const SizedBox.shrink(),
                     ),
-                ],
+                    // Translucent Segmented Control capsule
+                    Padding(
+                      padding: const EdgeInsets.only(top: 7),
+                      child: ChatGlassContainer(
+                        borderRadius: BorderRadius.circular(13),
+                        padding: const EdgeInsets.all(2),
+                        child: ChatSegmentedControl(
+                          selectedTab: _selectedTab,
+                          onChanged: (tab) => setState(() => _selectedTab = tab),
+                        ),
+                      ),
+                    ),
+                    if (pinnedMessages.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 7),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(14),
+                          child: ChatPinnedBanner(
+                            pinnedMessages: pinnedMessages,
+                            activeIndex: _pinnedBannerIndex,
+                            onTapBanner: () => unawaited(_scrollToPinnedMessage(allMessages, pinnedMessages)),
+                            onUnpinActive: () {
+                              final safeIndex = _pinnedBannerIndex.clamp(0, pinnedMessages.length - 1);
+                              final activePinned = pinnedMessages[safeIndex];
+                              unawaited(
+                                ref
+                                    .redux(chatProvider)
+                                    .dispatchAsync(
+                                      TogglePinChatMessageAction(
+                                        peerFingerprint: widget.peerFingerprint,
+                                        messageId: activePinned.id,
+                                      ),
+                                    ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
 
-            // 3. Floating frosted capsule input bar at bottom
+            // 2.5 Floating Telegram scroll-to-bottom button
+            if (_showScrollToBottom)
+              Positioned(
+                right: 16,
+                bottom: listBottomPadding + 6,
+                child: ChatGlassContainer(
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: chatTheme.floatingBarShadow,
+                  child: Material(
+                    color: Colors.transparent,
+                    shape: const CircleBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => unawaited(_scrollToBottom()),
+                      child: SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Icon(LucideIcons.arrowDown, size: 18, color: chatTheme.primaryText),
+                      ),
+                    ),
+                  ),
+                ).animate().fadeIn(duration: 150.ms).scale(begin: const Offset(0.86, 0.86), duration: 150.ms),
+              ),
+
+            // 3. Floating Telegram Liquid Glass composer bar at bottom
             Positioned(
               left: 0,
               right: 0,
@@ -985,6 +1188,40 @@ class _ChatPageState extends State<ChatPage> with Refena {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (activeReceiveProgress != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: ChatGlassContainer(
+                          borderRadius: BorderRadius.circular(18),
+                          boxShadow: chatTheme.cardShadow,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  value: activeReceiveProgress > 0 ? activeReceiveProgress : null,
+                                  color: accentColor,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  '正在静默接收 $activeReceiveCount 个文件 · ${(activeReceiveProgress * 100).round()}%',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: chatTheme.primaryText,
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (_pendingAttachments.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
@@ -1198,11 +1435,13 @@ class _PeerAvatarBadge extends StatelessWidget {
   final bool isSelf;
   final DeviceType deviceType;
   final bool isOnline;
+  final Color? accentOverride;
 
   const _PeerAvatarBadge({
     required this.isSelf,
     required this.deviceType,
     required this.isOnline,
+    this.accentOverride,
   });
 
   @override
@@ -1217,14 +1456,16 @@ class _PeerAvatarBadge extends StatelessWidget {
             DeviceType.headless || DeviceType.server => LucideIcons.monitor,
           };
 
-    final accentColor = isSelf ? chatTheme.accentBlue : (isOnline ? chatTheme.onlineGreen : chatTheme.secondaryText);
+    final accentColor = isSelf
+        ? (accentOverride ?? chatTheme.accentBlue)
+        : (isOnline ? chatTheme.onlineGreen : chatTheme.secondaryText);
 
     return Container(
       width: 34,
       height: 34,
       decoration: BoxDecoration(
-        color: accentColor.withValues(alpha: chatTheme.isDark ? 0.22 : 0.14),
-        borderRadius: BorderRadius.circular(11),
+        color: accentColor.withValues(alpha: chatTheme.isDark ? 0.24 : 0.16),
+        shape: BoxShape.circle,
       ),
       alignment: Alignment.center,
       child: Icon(icon, size: 17, color: accentColor),

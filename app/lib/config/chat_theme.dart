@@ -75,8 +75,8 @@ class ChatThemeData {
   bool get isDark => brightness == Brightness.dark;
 
   // Shared geometry & motion tokens
-  static const double glassBlurSigma = 24.0;
-  static const double hairlineBorderWidth = 0.5;
+  static const double glassBlurSigma = 26.0;
+  static const double hairlineBorderWidth = 0.6;
   static const double bubbleRadiusLarge = 18.0;
   static const double bubbleRadiusTight = 6.0;
   static const double consecutiveMessageGap = 4.0;
@@ -249,7 +249,7 @@ class ChatThemeData {
   );
 }
 
-/// Reusable macOS frosted-glass container (`BackdropFilter(sigmaX: 24, sigmaY: 24)` + hairline border).
+/// Reusable Telegram / iOS Liquid Glass container (`BackdropFilter` + specular top highlight rim).
 class ChatGlassContainer extends StatelessWidget {
   final Widget child;
   final BorderRadius? borderRadius;
@@ -272,10 +272,12 @@ class ChatGlassContainer extends StatelessWidget {
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
     final effectiveRadius = borderRadius ?? BorderRadius.zero;
+    final baseSurface = colorOverride ??
+        (chatTheme.isDark ? const Color(0xB8181D26) : const Color(0xCCFFFFFF));
     final effectiveBorder =
         border ??
         Border.all(
-          color: chatTheme.glassBorder,
+          color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.14) : Colors.black.withValues(alpha: 0.08),
           width: ChatThemeData.hairlineBorderWidth,
         );
 
@@ -294,7 +296,20 @@ class ChatGlassContainer extends StatelessWidget {
           child: Container(
             padding: padding,
             decoration: BoxDecoration(
-              color: colorOverride ?? chatTheme.glassSurface,
+              color: baseSurface,
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: chatTheme.isDark
+                    ? [
+                        Colors.white.withValues(alpha: 0.09),
+                        Colors.white.withValues(alpha: 0.02),
+                      ]
+                    : [
+                        Colors.white.withValues(alpha: 0.42),
+                        Colors.white.withValues(alpha: 0.08),
+                      ],
+              ),
               borderRadius: effectiveRadius,
               border: effectiveBorder,
             ),

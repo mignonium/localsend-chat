@@ -79,6 +79,7 @@ class ChatStorageRepository {
 
   Directory get _sessionsDir => Directory(p.join(_rootDir!.path, 'sessions'));
   File get _peersFile => File(p.join(_rootDir!.path, 'peers.json'));
+  File get _appearanceFile => File(p.join(_rootDir!.path, 'appearance.json'));
 
   /// Generates a filesystem-safe deterministic filename for any [peerFingerprint].
   String _sessionFileName(String peerFingerprint) {
@@ -208,6 +209,34 @@ class ChatStorageRepository {
       await rootDir.create(recursive: true);
       final payload = jsonEncode(peers.values.map((p) => p.toJson()).toList());
       await _atomicWrite(_peersFile, payload);
+    });
+  }
+
+  /// Loads persisted appearance/wallpaper JSON, or null if absent.
+  Future<String?> loadAppearanceJson() async {
+    final rootDir = _rootDir;
+    if (_isInMemory || rootDir == null) {
+      return null;
+    }
+    try {
+      if (await _appearanceFile.exists()) {
+        return await _appearanceFile.readAsString();
+      }
+    } catch (e) {
+      _logger.warning('Failed to read chat appearance settings', e);
+    }
+    return null;
+  }
+
+  /// Saves appearance/wallpaper JSON atomically.
+  Future<void> saveAppearanceJson(String jsonContent) {
+    final rootDir = _rootDir;
+    if (_isInMemory || rootDir == null) {
+      return Future.value();
+    }
+    return _enqueueWrite('appearance', () async {
+      await rootDir.create(recursive: true);
+      await _atomicWrite(_appearanceFile, jsonContent);
     });
   }
 

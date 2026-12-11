@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
+import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
@@ -10,12 +11,12 @@ import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path/path.dart' as p;
 
-/// Finder-inspired macOS file card:
-/// - White / `#2C2C2E` surface, 16px radius, 0.5px hairline border, light shadow
+/// Telegram-inspired translucent file card with:
 /// - Left pastel-tinted rounded file-type icon cradle (Lucide icons)
-/// - Right bold filename + tabular-figure size & delivery status (including offline pending)
+/// - Right bold filename + tabular-figure size, timestamp & status
+/// - Inline slim progress indicator when sending
+/// - Quick action bar ("打开" | "分享" via real native OS share sheet | "文件夹"/"复制")
 /// - Gray "文件已失效" placeholder when the local file has been deleted/moved
-/// - Desktop hover fade-in quick actions ("打开文件夹" & "复制")
 class ChatFileCard extends StatefulWidget {
   final ChatMessage message;
   final VoidCallback? onRetry;
@@ -33,7 +34,6 @@ class ChatFileCard extends StatefulWidget {
 }
 
 class _ChatFileCardState extends State<ChatFileCard> {
-  bool _isHovering = false;
   bool _copiedFeedback = false;
 
   @override
@@ -47,6 +47,8 @@ class _ChatFileCardState extends State<ChatFileCard> {
     final sizeText = formatChatFileSize(widget.message.fileSize);
     final iconStyle = _resolveFileIconStyle(fileName, fileExists: fileExists, chatTheme: chatTheme);
     final isDesktop = checkPlatformIsDesktop();
+    final localTime = widget.message.timestamp.toLocal();
+    final timeStr = '${localTime.hour.toString().padLeft(2, '0')}:${localTime.minute.toString().padLeft(2, '0')}';
 
     final statusMeta = _buildStatusMeta(
       status: widget.message.status,
@@ -54,35 +56,31 @@ class _ChatFileCardState extends State<ChatFileCard> {
       chatTheme: chatTheme,
     );
 
-    return MouseRegion(
-      cursor: fileExists ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) {
-        if (isDesktop && !_isHovering) {
-          setState(() => _isHovering = true);
-        }
-      },
-      onExit: (_) {
-        if (_isHovering) {
-          setState(() => _isHovering = false);
-        }
-      },
-      child: GestureDetector(
-        onTap: () => _handleOpenFile(context, filePath, fileName, fileExists),
+    final cardBg = fileExists
+        ? (chatTheme.isDark ? const Color(0xEB1E242E) : Colors.white.withValues(alpha: 0.94))
+        : chatTheme.expiredBackground.withValues(alpha: chatTheme.isDark ? 0.65 : 0.78);
+
+    return GestureDetector(
+      onTap: () => _handleOpenFile(context, filePath, fileName, fileExists),
+      child: MouseRegion(
+        cursor: fileExists ? SystemMouseCursors.click : SystemMouseCursors.basic,
         child: Container(
-          constraints: const BoxConstraints(minWidth: 224, maxWidth: 304),
+          constraints: const BoxConstraints(minWidth: 236, maxWidth: 312),
           decoration: BoxDecoration(
-            color: fileExists ? chatTheme.cardBackground : chatTheme.expiredBackground.withValues(alpha: chatTheme.isDark ? 0.65 : 0.72),
+            color: cardBg,
             borderRadius: BorderRadius.circular(ChatThemeData.cardRadius),
             border: Border.all(
-              color: chatTheme.cardBorder,
+              color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.10) : Colors.black.withValues(alpha: 0.07),
               width: ChatThemeData.hairlineBorderWidth,
             ),
             boxShadow: fileExists ? chatTheme.cardShadow : const [],
           ),
-          child: Stack(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -92,7 +90,7 @@ class _ChatFileCardState extends State<ChatFileCard> {
                       height: 44,
                       decoration: BoxDecoration(
                         color: iconStyle.tintBackground,
-                        borderRadius: BorderRadius.circular(11),
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       alignment: Alignment.center,
                       child: Icon(
@@ -103,7 +101,7 @@ class _ChatFileCardState extends State<ChatFileCard> {
                     ),
                     const SizedBox(width: 11),
                     // Right file metadata
-                    Flexible(
+                    Expanded(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -123,7 +121,6 @@ class _ChatFileCardState extends State<ChatFileCard> {
                           ),
                           const SizedBox(height: 3),
                           Row(
-                            mainAxisSize: MainAxisSize.min,
                             children: [
                               if (sizeText.isNotEmpty) ...[
                                 Text(
@@ -132,11 +129,10 @@ class _ChatFileCardState extends State<ChatFileCard> {
                                     color: fileExists ? chatTheme.secondaryText : chatTheme.expiredForeground,
                                   ),
                                 ),
-                                if (statusMeta != null)
-                                  Text(
-                                    ' · ',
-                                    style: chatTheme.tabularMetaStyle.copyWith(color: chatTheme.secondaryText),
-                                  ),
+                                Text(
+                                  ' · ',
+                                  style: chatTheme.tabularMetaStyle.copyWith(color: chatTheme.secondaryText),
+                                ),
                               ],
                               if (statusMeta != null)
                                 Flexible(
@@ -160,6 +156,11 @@ class _ChatFileCardState extends State<ChatFileCard> {
                                       ),
                                     ],
                                   ),
+                                )
+                              else
+                                Text(
+                                  timeStr,
+                                  style: chatTheme.tabularMetaStyle.copyWith(color: chatTheme.secondaryText),
                                 ),
                             ],
                           ),
@@ -169,46 +170,77 @@ class _ChatFileCardState extends State<ChatFileCard> {
                   ],
                 ),
               ),
-              // Desktop hover quick actions ("打开文件夹" & "复制")
-              if (isDesktop && fileExists)
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: AnimatedOpacity(
-                    opacity: _isHovering ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 160),
-                    curve: Curves.easeOut,
-                    child: IgnorePointer(
-                      ignoring: !_isHovering,
-                      child: ChatGlassContainer(
-                        borderRadius: BorderRadius.circular(10),
-                        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (isDirectLocalFilePath(filePath))
-                              _HoverActionButton(
-                                icon: LucideIcons.folderOpen,
-                                tooltip: '打开文件夹',
-                                onTap: () async {
-                                  await openFolder(
-                                    folderPath: p.dirname(filePath),
-                                    fileName: p.basename(filePath),
-                                  );
-                                },
-                              ),
-                            _HoverActionButton(
-                              icon: _copiedFeedback ? LucideIcons.check : LucideIcons.copy,
-                              tooltip: _copiedFeedback ? '已复制路径' : '复制路径',
-                              iconColor: _copiedFeedback ? chatTheme.onlineGreen : null,
-                              onTap: () async => _copyFilePath(filePath),
-                            ),
-                          ],
-                        ),
-                      ),
+              if (widget.message.status == ChatMessageStatus.sending)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      minHeight: 3,
+                      backgroundColor: chatTheme.accentBlue.withValues(alpha: 0.16),
+                      valueColor: AlwaysStoppedAnimation<Color>(chatTheme.accentBlue),
                     ),
                   ),
                 ),
+              if (fileExists && widget.message.status != ChatMessageStatus.sending) ...[
+                Divider(
+                  height: 1,
+                  thickness: ChatThemeData.hairlineBorderWidth,
+                  color: chatTheme.dividerColor,
+                ),
+                SizedBox(
+                  height: 34,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _FileCardAction(
+                          icon: LucideIcons.externalLink,
+                          label: '打开',
+                          color: chatTheme.accentBlue,
+                          onTap: () => _handleOpenFile(context, filePath, fileName, fileExists),
+                        ),
+                      ),
+                      Container(width: 0.6, height: 18, color: chatTheme.dividerColor),
+                      Expanded(
+                        child: _FileCardAction(
+                          icon: LucideIcons.share2,
+                          label: '分享',
+                          color: chatTheme.primaryText,
+                          onTap: () async {
+                            await shareChatMessage(widget.message);
+                          },
+                        ),
+                      ),
+                      if (isDesktop && isDirectLocalFilePath(filePath)) ...[
+                        Container(width: 0.6, height: 18, color: chatTheme.dividerColor),
+                        Expanded(
+                          child: _FileCardAction(
+                            icon: LucideIcons.folderOpen,
+                            label: '文件夹',
+                            color: chatTheme.secondaryText,
+                            onTap: () async {
+                              await openFolder(
+                                folderPath: p.dirname(filePath),
+                                fileName: p.basename(filePath),
+                              );
+                            },
+                          ),
+                        ),
+                      ] else ...[
+                        Container(width: 0.6, height: 18, color: chatTheme.dividerColor),
+                        Expanded(
+                          child: _FileCardAction(
+                            icon: _copiedFeedback ? LucideIcons.check : LucideIcons.copy,
+                            label: _copiedFeedback ? '已复制' : '路径',
+                            color: _copiedFeedback ? chatTheme.onlineGreen : chatTheme.secondaryText,
+                            onTap: () => _copyFilePath(filePath),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -245,37 +277,40 @@ class _ChatFileCardState extends State<ChatFileCard> {
   }
 }
 
-class _HoverActionButton extends StatelessWidget {
+class _FileCardAction extends StatelessWidget {
   final IconData icon;
-  final String tooltip;
+  final String label;
+  final Color color;
   final VoidCallback onTap;
-  final Color? iconColor;
 
-  const _HoverActionButton({
+  const _FileCardAction({
     required this.icon,
-    required this.tooltip,
+    required this.label,
+    required this.color,
     required this.onTap,
-    this.iconColor,
   });
 
   @override
   Widget build(BuildContext context) {
-    final chatTheme = ChatThemeData.of(context);
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(7),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(5),
-            child: Icon(
-              icon,
-              size: 14,
-              color: iconColor ?? chatTheme.primaryText,
-            ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Center(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: color),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: color,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -309,7 +344,7 @@ _FileIconStyle _resolveFileIconStyle(
   }
 
   final ext = fileName.extension;
-  final alpha = chatTheme.isDark ? 0.20 : 0.12;
+  final alpha = chatTheme.isDark ? 0.22 : 0.13;
 
   switch (ext) {
     case 'pdf':
@@ -423,7 +458,7 @@ _StatusMeta? _buildStatusMeta({
       emphasized: true,
     ),
     ChatMessageStatus.sending => _StatusMeta(
-      label: '传输中',
+      label: '传输中...',
       color: chatTheme.accentBlue,
     ),
     ChatMessageStatus.failed => _StatusMeta(

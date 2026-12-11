@@ -2,6 +2,8 @@ package org.localsend.localsend_app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
@@ -14,6 +16,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -116,6 +119,15 @@ class MainActivity : FlutterActivity() {
                 "openGallery" -> {
                     openGallery()
                     result.success(null)
+                }
+
+                "copyImageToClipboard" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrEmpty()) {
+                        result.success(false)
+                    } else {
+                        result.success(copyImageToClipboard(path))
+                    }
                 }
 
                 "shareIntentReady" -> {
@@ -513,6 +525,33 @@ class MainActivity : FlutterActivity() {
         intent.action = Intent.ACTION_VIEW
         intent.type = "image/*"
         startActivity(intent)
+    }
+
+    private fun copyImageToClipboard(rawPath: String): Boolean {
+        return try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            val clipUri: Uri = if (rawPath.startsWith("content://")) {
+                Uri.parse(rawPath)
+            } else {
+                val srcFile = File(rawPath)
+                if (!srcFile.exists() || !srcFile.isFile) {
+                    return false
+                }
+                val shareCacheDir = File(cacheDir, "share_plus")
+                if (!shareCacheDir.exists()) {
+                    shareCacheDir.mkdirs()
+                }
+                val ext = srcFile.extension.ifEmpty { "png" }
+                val cachedFile = File(shareCacheDir, "clipboard_copy.$ext")
+                srcFile.copyTo(cachedFile, overwrite = true)
+                FileProvider.getUriForFile(this, "${packageName}.flutter.share_provider", cachedFile)
+            }
+            val clip = ClipData.newUri(contentResolver, "Image", clipUri)
+            clipboard.setPrimaryClip(clip)
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 }
 

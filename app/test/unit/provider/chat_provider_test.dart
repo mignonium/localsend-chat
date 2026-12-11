@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:localsend_app/config/telegram_themes.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/model/chat/chat_peer_info.dart';
 import 'package:localsend_app/model/chat/local_self_device.dart';
 import 'package:localsend_app/model/cross_file.dart';
+import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/chat/chat_storage_repository.dart';
@@ -230,5 +232,86 @@ void main() {
     expect(meta.coverImageUrl, 'https://localsend.org/assets/og.png');
     expect(meta.faviconUrl, 'https://localsend.org/favicon.png');
     expect(meta.siteName, 'LocalSend');
+  });
+
+  test('Unread counter increments for inactive peer and clears when opening chat', () async {
+    final container = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(ChatStorageRepository.inMemory()),
+      ],
+    );
+
+    const peerFp = 'peer-phone-001';
+    await container
+        .redux(chatProvider)
+        .dispatchAsync(
+          AddChatMessageAction(
+            ChatMessage(
+              id: 'rx-1',
+              peerFingerprint: peerFp,
+              direction: ChatDirection.received,
+              type: ChatMessageType.text,
+              content: ['Hello from phone'],
+              timestamp: DateTime.utc(2026, 6, 14, 12, 0),
+              status: ChatMessageStatus.success,
+            ),
+          ),
+        );
+
+    expect(container.read(chatProvider).unreadCountFor(peerFp), 1);
+
+    // Opening the peer clears unread and prevents new incoming messages from incrementing.
+    container.redux(chatProvider).dispatch(SetActiveChatPeerAction(peerFp));
+    expect(container.read(chatProvider).unreadCountFor(peerFp), 0);
+
+    await container
+        .redux(chatProvider)
+        .dispatchAsync(
+          AddChatMessageAction(
+            ChatMessage(
+              id: 'rx-2',
+              peerFingerprint: peerFp,
+              direction: ChatDirection.received,
+              type: ChatMessageType.text,
+              content: ['Second message while open'],
+              timestamp: DateTime.utc(2026, 6, 14, 12, 1),
+              status: ChatMessageStatus.success,
+            ),
+          ),
+        );
+    expect(container.read(chatProvider).unreadCountFor(peerFp), 0);
+  });
+
+  test('ChatAppearanceProvider persists Telegram theme selection and defaults to silent receive all', () async {
+    final tempDir = await Directory.systemTemp.createTemp('localsend_appearance_test_');
+    addTearDown(() async {
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final repo = ChatStorageRepository.atDirectory(tempDir);
+    final container1 = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(repo),
+      ],
+    );
+
+    expect(telegramThemePresets.length, 9);
+    expect(container1.read(chatAppearanceProvider).silentReceiveMode, ChatSilentReceiveMode.all);
+
+    await container1.redux(chatAppearanceProvider).dispatchAsync(SelectTelegramThemeAction('arctic'));
+    await container1.redux(chatAppearanceProvider).dispatchAsync(SetSilentReceiveModeAction(ChatSilentReceiveMode.favoritesOnly));
+
+    final container2 = RefenaContainer(
+      overrides: [
+        chatStorageRepositoryProvider.overrideWithValue(repo),
+      ],
+    );
+    await container2.redux(chatAppearanceProvider).dispatchAsync(LoadChatAppearanceAction());
+
+    final restored = container2.read(chatAppearanceProvider);
+    expect(restored.themeId, 'arctic');
+    expect(restored.silentReceiveMode, ChatSilentReceiveMode.favoritesOnly);
   });
 }

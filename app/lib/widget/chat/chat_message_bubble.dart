@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
+import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/widget/chat/chat_context_menu.dart';
 import 'package:localsend_app/widget/chat/chat_file_card.dart';
@@ -11,8 +12,9 @@ import 'package:localsend_app/widget/chat/chat_link_card.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path/path.dart' as p;
 
-/// Renders one chat message row with iMessage grouping geometry, optional 5-minute timestamp
-/// header, delivery status caption, context menu, and 200ms easeOutQuart entrance animation.
+/// Renders one chat message row with Telegram gradient bubbles, inline timestamp + checkmarks,
+/// centered frosted date capsule pill, context menu (copy image / native share / pin / favorite),
+/// and 200ms easeOutQuart entrance animation.
 class ChatMessageItem extends StatelessWidget {
   final ChatMessage message;
   final bool showTimestamp;
@@ -20,6 +22,7 @@ class ChatMessageItem extends StatelessWidget {
   final bool groupedWithNext;
   final bool animateEntrance;
   final bool isHighlighted;
+  final List<Color>? sentBubbleGradient;
   final VoidCallback onTogglePin;
   final VoidCallback onToggleFavorite;
   final VoidCallback onDelete;
@@ -32,6 +35,7 @@ class ChatMessageItem extends StatelessWidget {
     required this.groupedWithNext,
     required this.animateEntrance,
     this.isHighlighted = false,
+    this.sentBubbleGradient,
     required this.onTogglePin,
     required this.onToggleFavorite,
     required this.onDelete,
@@ -57,6 +61,7 @@ class ChatMessageItem extends StatelessWidget {
       ChatMessageType.text => _TextBubble(
         message: message,
         bubbleRadius: bubbleRadius,
+        sentGradient: sentBubbleGradient,
       ),
       ChatMessageType.link => ChatLinkCard(
         message: message,
@@ -72,7 +77,7 @@ class ChatMessageItem extends StatelessWidget {
       ),
     };
 
-    // File cards display status inline inside the Finder card; other types show a clean micro-caption below.
+    // File cards display status inline inside the card; other types show a clean micro-caption below.
     final showExternalStatus =
         isSent &&
         message.type != ChatMessageType.file &&
@@ -81,7 +86,7 @@ class ChatMessageItem extends StatelessWidget {
             message.status == ChatMessageStatus.failed);
 
     Widget row = Padding(
-      padding: EdgeInsets.only(top: topSpacing, left: 16, right: 16),
+      padding: EdgeInsets.only(top: topSpacing, left: 14, right: 14),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -90,9 +95,22 @@ class ChatMessageItem extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Center(
-                child: Text(
-                  _formatChatTimestamp(message.timestamp.toLocal()),
-                  style: chatTheme.timestampStyle,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 3.5),
+                  decoration: BoxDecoration(
+                    color: chatTheme.isDark ? Colors.black.withValues(alpha: 0.42) : Colors.black.withValues(alpha: 0.24),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    _formatChatTimestamp(message.timestamp.toLocal()),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.white,
+                      letterSpacing: 0.1,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -103,7 +121,7 @@ class ChatMessageItem extends StatelessWidget {
               curve: Curves.easeOutCubic,
               padding: isHighlighted ? const EdgeInsets.all(4) : EdgeInsets.zero,
               decoration: BoxDecoration(
-                color: isHighlighted ? chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.24 : 0.14) : Colors.transparent,
+                color: isHighlighted ? chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.28 : 0.18) : Colors.transparent,
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Column(
@@ -115,7 +133,7 @@ class ChatMessageItem extends StatelessWidget {
                     onSecondaryTapDown: (details) => _showContextMenu(context, details.globalPosition),
                     child: contentWidget,
                   ),
-                  if (showExternalStatus || message.isPinned || message.isFavorite)
+                  if (showExternalStatus || message.isPinned || (message.isFavorite && message.type != ChatMessageType.image && message.type != ChatMessageType.imageGroup))
                     Padding(
                       padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
                       child: _MessageMetaRow(
@@ -161,9 +179,28 @@ class ChatMessageItem extends StatelessWidget {
     if (selected == null) return;
     final primaryPath = message.primaryPath;
     switch (selected) {
+      case ChatContextMenuAction.copyImage:
+        if (primaryPath != null) {
+          final ok = await copyChatImageToClipboard(primaryPath);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  behavior: SnackBarBehavior.floating,
+                  backgroundColor: const Color(0xE622262E),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  content: Text(ok ? '已复制图片到剪贴板' : '复制图片失败', style: const TextStyle(color: Colors.white, fontSize: 13)),
+                  duration: const Duration(milliseconds: 1600),
+                ),
+              );
+          }
+        }
       case ChatContextMenuAction.copy:
         final copyText = message.isFileBased ? message.content.join('\n') : message.textContent;
         await Clipboard.setData(ClipboardData(text: copyText));
+      case ChatContextMenuAction.share:
+        await shareChatMessage(message);
       case ChatContextMenuAction.openFolder:
         if (primaryPath != null) {
           if (primaryPath.startsWith('content://')) {
@@ -187,31 +224,111 @@ class ChatMessageItem extends StatelessWidget {
 class _TextBubble extends StatelessWidget {
   final ChatMessage message;
   final BorderRadius bubbleRadius;
+  final List<Color>? sentGradient;
 
   const _TextBubble({
     required this.message,
     required this.bubbleRadius,
+    this.sentGradient,
   });
 
   @override
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
     final isSent = message.isSent;
+    final localTime = message.timestamp.toLocal();
+    final timeStr = '${localTime.hour.toString().padLeft(2, '0')}:${localTime.minute.toString().padLeft(2, '0')}';
+
+    final BoxDecoration decoration;
+    if (isSent) {
+      final colors = sentGradient != null && sentGradient!.length >= 2
+          ? sentGradient!
+          : [chatTheme.sentBubbleBackground, chatTheme.sentBubbleBackground];
+      decoration = BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: colors,
+        ),
+        borderRadius: bubbleRadius,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: chatTheme.isDark ? 0.28 : 0.12),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      );
+    } else {
+      decoration = BoxDecoration(
+        color: chatTheme.isDark ? const Color(0xEB1E242E) : Colors.white.withValues(alpha: 0.94),
+        borderRadius: bubbleRadius,
+        border: Border.all(
+          color: chatTheme.isDark ? Colors.white.withValues(alpha: 0.08) : Colors.black.withValues(alpha: 0.06),
+          width: 0.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: chatTheme.isDark ? 0.24 : 0.08),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      );
+    }
+
+    final timeColor = isSent
+        ? Colors.white.withValues(alpha: 0.78)
+        : (chatTheme.isDark ? Colors.white.withValues(alpha: 0.52) : const Color(0xFF707882));
 
     return Container(
-      constraints: const BoxConstraints(maxWidth: 320),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-      decoration: BoxDecoration(
-        color: isSent ? chatTheme.sentBubbleBackground : chatTheme.receivedBubbleBackground,
-        borderRadius: bubbleRadius,
-      ),
-      child: SelectableText(
-        message.textContent,
-        style: TextStyle(
-          fontSize: 15,
-          height: 1.35,
-          color: isSent ? chatTheme.sentBubbleText : chatTheme.receivedBubbleText,
-        ),
+      constraints: const BoxConstraints(maxWidth: 340),
+      padding: const EdgeInsets.fromLTRB(13, 8, 11, 7),
+      decoration: decoration,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            widthFactor: 1.0,
+            child: SelectableText(
+              message.textContent,
+              style: TextStyle(
+                fontSize: 15,
+                height: 1.36,
+                color: isSent ? Colors.white : chatTheme.receivedBubbleText,
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                timeStr,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: timeColor,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (isSent) ...[
+                const SizedBox(width: 3),
+                Icon(
+                  switch (message.status) {
+                    ChatMessageStatus.success => LucideIcons.checkCheck,
+                    ChatMessageStatus.sending => LucideIcons.check,
+                    ChatMessageStatus.pendingOffline => LucideIcons.clock,
+                    ChatMessageStatus.failed => LucideIcons.circleAlert,
+                  },
+                  size: 12,
+                  color: message.status == ChatMessageStatus.failed ? const Color(0xFFFFD1CE) : timeColor,
+                ),
+              ],
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -231,54 +348,61 @@ class _MessageMetaRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (message.isPinned) ...[
-          Icon(LucideIcons.pin, size: 11, color: chatTheme.timestampText),
-          const SizedBox(width: 4),
-        ],
-        if (message.isFavorite) ...[
-          Icon(LucideIcons.star, size: 11, color: chatTheme.offlineAmber),
-          const SizedBox(width: 4),
-        ],
-        if (showStatus)
-          switch (message.status) {
-            ChatMessageStatus.pendingOffline => Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(LucideIcons.clock, size: 11, color: chatTheme.offlineAmber),
-                const SizedBox(width: 3),
-                Text(
-                  '等待对方上线',
-                  style: TextStyle(fontSize: 11, color: chatTheme.offlineAmber, fontWeight: FontWeight.w500),
-                ),
-              ],
-            ),
-            ChatMessageStatus.sending => Text(
-              '发送中...',
-              style: TextStyle(fontSize: 11, color: chatTheme.timestampText),
-            ),
-            ChatMessageStatus.failed => GestureDetector(
-              onTap: onRetry,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(LucideIcons.circleAlert, size: 11, color: chatTheme.failedRed),
-                    const SizedBox(width: 3),
-                    Text(
-                      '发送失败 · 点击重试',
-                      style: TextStyle(fontSize: 11, color: chatTheme.failedRed, fontWeight: FontWeight.w500),
-                    ),
-                  ],
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: chatTheme.isDark ? Colors.black.withValues(alpha: 0.36) : Colors.white.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (message.isPinned) ...[
+            Icon(LucideIcons.pin, size: 11, color: chatTheme.accentBlue),
+            const SizedBox(width: 4),
+          ],
+          if (message.isFavorite) ...[
+            Icon(LucideIcons.star, size: 11, color: chatTheme.offlineAmber),
+            const SizedBox(width: 4),
+          ],
+          if (showStatus)
+            switch (message.status) {
+              ChatMessageStatus.pendingOffline => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(LucideIcons.clock, size: 11, color: chatTheme.offlineAmber),
+                  const SizedBox(width: 3),
+                  Text(
+                    '等待对方上线',
+                    style: TextStyle(fontSize: 11, color: chatTheme.offlineAmber, fontWeight: FontWeight.w500),
+                  ),
+                ],
+              ),
+              ChatMessageStatus.sending => Text(
+                '发送中...',
+                style: TextStyle(fontSize: 11, color: chatTheme.secondaryText),
+              ),
+              ChatMessageStatus.failed => GestureDetector(
+                onTap: onRetry,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(LucideIcons.circleAlert, size: 11, color: chatTheme.failedRed),
+                      const SizedBox(width: 3),
+                      Text(
+                        '发送失败 · 点击重试',
+                        style: TextStyle(fontSize: 11, color: chatTheme.failedRed, fontWeight: FontWeight.w500),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            ChatMessageStatus.success => const SizedBox.shrink(),
-          },
-      ],
+              ChatMessageStatus.success => const SizedBox.shrink(),
+            },
+        ],
+      ),
     );
   }
 }
@@ -292,7 +416,7 @@ String _formatChatTimestamp(DateTime localTime) {
   final dayDiff = todayStart.difference(msgDayStart).inDays;
 
   if (dayDiff == 0) {
-    return '$hh:$mm';
+    return '今天 $hh:$mm';
   }
   if (dayDiff == 1) {
     return '昨天 $hh:$mm';

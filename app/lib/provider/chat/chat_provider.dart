@@ -21,13 +21,19 @@ class ChatFileCleanupResult {
 
 /// Immutable state holding all chat conversations grouped by `peerFingerprint`.
 class ChatState {
+  static const _unset = Object();
+
   final Map<String, List<ChatMessage>> messagesByPeer;
   final Map<String, ChatPeerInfo> peers;
+  final Map<String, int> unreadByPeer;
+  final String? activePeerFingerprint;
   final bool initialized;
 
   const ChatState({
     required this.messagesByPeer,
     required this.peers,
+    this.unreadByPeer = const {},
+    this.activePeerFingerprint,
     required this.initialized,
   });
 
@@ -37,8 +43,22 @@ class ChatState {
       peers: {
         localSelfFingerprint: buildLocalSelfPeerInfo(),
       },
+      unreadByPeer: const {},
+      activePeerFingerprint: null,
       initialized: false,
     );
+  }
+
+  int unreadCountFor(String peerFingerprint) {
+    return unreadByPeer[peerFingerprint] ?? 0;
+  }
+
+  int get totalUnreadCount {
+    int total = 0;
+    for (final count in unreadByPeer.values) {
+      total += count;
+    }
+    return total;
   }
 
   List<ChatMessage> messagesFor(String peerFingerprint) {
@@ -77,11 +97,17 @@ class ChatState {
   ChatState copyWith({
     Map<String, List<ChatMessage>>? messagesByPeer,
     Map<String, ChatPeerInfo>? peers,
+    Map<String, int>? unreadByPeer,
+    Object? activePeerFingerprint = _unset,
     bool? initialized,
   }) {
     return ChatState(
       messagesByPeer: messagesByPeer ?? this.messagesByPeer,
       peers: peers ?? this.peers,
+      unreadByPeer: unreadByPeer ?? this.unreadByPeer,
+      activePeerFingerprint: identical(activePeerFingerprint, _unset)
+          ? this.activePeerFingerprint
+          : activePeerFingerprint as String?,
       initialized: initialized ?? this.initialized,
     );
   }
@@ -136,11 +162,47 @@ class LoadChatHistoryAction extends AsyncReduxAction<ChatService, ChatState> {
       lastMessageAt: selfMessages != null && selfMessages.isNotEmpty ? selfMessages.last.timestamp : mergedPeers[localSelfFingerprint]?.lastMessageAt,
     );
 
-    return ChatState(
+    return state.copyWith(
       messagesByPeer: Map<String, List<ChatMessage>>.unmodifiable(mergedMessages),
       peers: Map<String, ChatPeerInfo>.unmodifiable(mergedPeers),
       initialized: true,
     );
+  }
+}
+
+/// Marks a peer conversation as currently active (clearing its unread badge),
+/// or passes `null` when leaving chat view.
+class SetActiveChatPeerAction extends ReduxAction<ChatService, ChatState> {
+  final String? peerFingerprint;
+
+  SetActiveChatPeerAction(this.peerFingerprint);
+
+  @override
+  ChatState reduce() {
+    if (peerFingerprint == null) {
+      return state.copyWith(activePeerFingerprint: null);
+    }
+    final nextUnread = <String, int>{...state.unreadByPeer}..remove(peerFingerprint);
+    return state.copyWith(
+      activePeerFingerprint: peerFingerprint,
+      unreadByPeer: Map<String, int>.unmodifiable(nextUnread),
+    );
+  }
+}
+
+/// Explicitly clears the unread count badge for a single peer.
+class ClearPeerUnreadAction extends ReduxAction<ChatService, ChatState> {
+  final String peerFingerprint;
+
+  ClearPeerUnreadAction(this.peerFingerprint);
+
+  @override
+  ChatState reduce() {
+    if (!state.unreadByPeer.containsKey(peerFingerprint)) {
+      return state;
+    }
+    final nextUnread = <String, int>{...state.unreadByPeer}..remove(peerFingerprint);
+    return state.copyWith(unreadByPeer: Map<String, int>.unmodifiable(nextUnread));
   }
 }
 
@@ -231,6 +293,7 @@ Future<ChatState> _insertMessages({
 }) async {
   final nextByPeer = <String, List<ChatMessage>>{...state.messagesByPeer};
   final nextPeers = <String, ChatPeerInfo>{...state.peers};
+  final nextUnread = <String, int>{...state.unreadByPeer};
   final dirtyPeers = <String>{};
   bool peersDirty = false;
 
@@ -261,6 +324,11 @@ Future<ChatState> _insertMessages({
       current[existingIndex] = msg;
     } else {
       current.add(msg);
+      if (msg.isReceived &&
+          !isLocalSelfFingerprint(msg.peerFingerprint) &&
+          msg.peerFingerprint != state.activePeerFingerprint) {
+        nextUnread[msg.peerFingerprint] = (nextUnread[msg.peerFingerprint] ?? 0) + 1;
+      }
     }
     current.sort((a, b) => a.timestamp.compareTo(b.timestamp));
     nextByPeer[msg.peerFingerprint] = List<ChatMessage>.unmodifiable(current);
@@ -296,6 +364,7 @@ Future<ChatState> _insertMessages({
   return state.copyWith(
     messagesByPeer: Map<String, List<ChatMessage>>.unmodifiable(nextByPeer),
     peers: Map<String, ChatPeerInfo>.unmodifiable(nextPeers),
+    unreadByPeer: Map<String, int>.unmodifiable(nextUnread),
   );
 }
 
@@ -429,8 +498,12 @@ class ClearPeerChatHistoryAction extends AsyncReduxAction<ChatService, ChatState
   @override
   Future<ChatState> reduce() async {
     final nextByPeer = <String, List<ChatMessage>>{...state.messagesByPeer}..remove(peerFingerprint);
+    final nextUnread = <String, int>{...state.unreadByPeer}..remove(peerFingerprint);
     await notifier._repository.deletePeerMessages(peerFingerprint);
-    return state.copyWith(messagesByPeer: Map<String, List<ChatMessage>>.unmodifiable(nextByPeer));
+    return state.copyWith(
+      messagesByPeer: Map<String, List<ChatMessage>>.unmodifiable(nextByPeer),
+      unreadByPeer: Map<String, int>.unmodifiable(nextUnread),
+    );
   }
 }
 

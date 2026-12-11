@@ -16,6 +16,7 @@ class ChatPeerEntry {
   final String displayName;
   final ChatMessage? lastMessage;
   final int pendingOfflineCount;
+  final int unreadCount;
 
   const ChatPeerEntry({
     required this.device,
@@ -25,6 +26,7 @@ class ChatPeerEntry {
     required this.displayName,
     required this.lastMessage,
     required this.pendingOfflineCount,
+    this.unreadCount = 0,
   });
 }
 
@@ -54,14 +56,15 @@ final chatPeersProvider = ViewProvider<List<ChatPeerEntry>>((ref) {
   );
   seen.add(localSelfFingerprint);
 
-  // 2. Online devices discovered via LAN / signaling.
+  // 2. Online devices discovered via LAN / signaling (sorted by unread, then latest message).
+  final onlineEntries = <ChatPeerEntry>[];
   for (final device in nearbyMap.values) {
     if (seen.contains(device.fingerprint)) {
       continue;
     }
     seen.add(device.fingerprint);
     final fav = favorites.firstWhereOrNull((f) => f.fingerprint == device.fingerprint);
-    entries.add(
+    onlineEntries.add(
       ChatPeerEntry(
         device: device,
         isSelf: false,
@@ -70,9 +73,19 @@ final chatPeersProvider = ViewProvider<List<ChatPeerEntry>>((ref) {
         displayName: fav?.alias ?? device.alias,
         lastMessage: chatState.lastMessageFor(device.fingerprint),
         pendingOfflineCount: chatState.pendingOfflineFor(device.fingerprint).length,
+        unreadCount: chatState.unreadCountFor(device.fingerprint),
       ),
     );
   }
+  onlineEntries.sort((a, b) {
+    if (a.unreadCount != b.unreadCount) {
+      return b.unreadCount.compareTo(a.unreadCount);
+    }
+    final aTime = a.lastMessage?.timestamp ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final bTime = b.lastMessage?.timestamp ?? DateTime.fromMillisecondsSinceEpoch(0);
+    return bTime.compareTo(aTime);
+  });
+  entries.addAll(onlineEntries);
 
   // 3. Offline historical peers with chat messages or pending queues, newest first.
   final offlinePeers = chatState.peers.values.where((peer) => !seen.contains(peer.peerFingerprint)).toList()
@@ -98,6 +111,7 @@ final chatPeersProvider = ViewProvider<List<ChatPeerEntry>>((ref) {
         displayName: fav?.alias ?? peer.alias,
         lastMessage: messages.last,
         pendingOfflineCount: chatState.pendingOfflineFor(peer.peerFingerprint).length,
+        unreadCount: chatState.unreadCountFor(peer.peerFingerprint),
       ),
     );
   }
