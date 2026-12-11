@@ -261,18 +261,6 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
                   spinning: _isScanning,
                   onTap: () => unawaited(_triggerManualScan()),
                 ),
-                _SidebarIconButton(
-                  icon: LucideIcons.palette,
-                  tooltip: '主题与壁纸',
-                  color: accent,
-                  onTap: () {
-                    unawaited(
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(builder: (_) => const ChatThemesPage()),
-                      ),
-                    );
-                  },
-                ),
                 PopupMenuButton<String>(
                   tooltip: '更多功能',
                   color: chatTheme.cardBackground,
@@ -731,14 +719,12 @@ class _SidebarIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
-  final Color? color;
   final bool spinning;
 
   const _SidebarIconButton({
     required this.icon,
     required this.tooltip,
     required this.onTap,
-    this.color,
     this.spinning = false,
   });
 
@@ -761,9 +747,9 @@ class _SidebarIconButton extends StatelessWidget {
                   ? SizedBox(
                       width: 15,
                       height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: color ?? chatTheme.accentBlue),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: chatTheme.accentBlue),
                     )
-                  : Icon(icon, size: 17, color: color ?? chatTheme.primaryText),
+                  : Icon(icon, size: 17, color: chatTheme.primaryText),
             ),
           ),
         ),

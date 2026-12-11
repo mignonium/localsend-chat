@@ -1344,9 +1344,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
                                 ),
                                 cursorColor: chatTheme.accentBlue,
                                 decoration: InputDecoration(
-                                  hintText: isSelf
-                                      ? '记录备忘、粘贴截图或拖入文件...'
-                                      : (isOnline ? '发送消息、粘贴截图或拖入文件...' : '对方离线，消息将自动待发...'),
+                                  hintText: isOnline ? null : '离线待发...',
                                   hintStyle: TextStyle(
                                     fontSize: 15,
                                     color: chatTheme.timestampText,
