@@ -123,7 +123,13 @@ class ReceiveController {
           endTime: null,
           destinationDirectory: destinationDir,
           cacheDirectory: cacheDir,
-          saveToGallery: checkPlatformWithGallery() && settings.saveToGallery && files.values.every((f) => !f.fileName.contains('/')),
+          // On Android, save photos/videos directly to destinationDirectory (Download) + scanFileAndroid()
+          // so they appear in BOTH the OS Gallery and the chat timeline with a real local path
+          // (Gal.putImage deletes its temp file and emits path == null, which would drop the chat message).
+          saveToGallery: checkPlatformWithGallery() &&
+              !checkPlatform([TargetPlatform.android]) &&
+              settings.saveToGallery &&
+              files.values.every((f) => !f.fileName.contains('/')),
           createdDirectories: {},
         ),
       ),
@@ -486,6 +492,25 @@ class ReceiveController {
             ),
           );
         }
+      } else if (event.savedToGallery) {
+        // Fallback (e.g. iOS Photos library where no local path is returned): still record receipt in chat.
+        final peerFp = _resolvePeerFingerprint(receiveState);
+        await _safeDispatchChat(
+          AddChatMessageAction(
+            ChatMessage(
+              id: const Uuid().v4(),
+              peerFingerprint: peerFp,
+              direction: ChatDirection.received,
+              type: ChatMessageType.text,
+              content: ['已保存到系统相册：${receivingFile.desiredName ?? '图片/视频'}'],
+              fileName: receivingFile.desiredName,
+              fileSize: receivingFile.file.size,
+              timestamp: DateTime.now().toUtc(),
+              status: ChatMessageStatus.success,
+            ),
+            peerInfo: _buildPeerInfo(receiveState, peerFp),
+          ),
+        );
       }
     } else {
       server.ref.notifier(fileTransferProvider).setStatus(sessionId: event.sessionId, fileId: fileId, status: FileStatus.failed);
