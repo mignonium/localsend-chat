@@ -166,8 +166,8 @@ class _DesktopSmoothScrollState extends State<DesktopSmoothScroll> with SingleTi
         _wheelTargetOffset = null;
         _stopTickerIfIdle();
       } else {
-        // Frame-rate independent exponential smoothing (~18 rad/s -> snappy ~90ms settle)
-        final factor = 1.0 - math.exp(-18.0 * dtSeconds);
+        // Ultra-snappy frame-rate-independent smoothing (~30 rad/s -> ~40ms settle, zero sluggishness at 144-240Hz)
+        final factor = 1.0 - math.exp(-30.0 * dtSeconds);
         final next = (pos.pixels + diff * factor).clamp(pos.minScrollExtent, pos.maxScrollExtent);
         widget.controller.jumpTo(next);
       }

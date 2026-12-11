@@ -12,6 +12,7 @@ import android.database.Cursor
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
@@ -49,6 +50,44 @@ class MainActivity : FlutterActivity() {
     /// replay them through the regular plugin path.
     private val pendingShareIntents = mutableListOf<Intent>()
     private var shareIntentReady = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enableHighRefreshRate()
+        }
+    }
+
+    /// Requests the highest supported display refresh rate (e.g. 120Hz / 144Hz on Xiaomi HyperOS,
+    /// OnePlus, Samsung, etc.) matching the active physical resolution so scrolling feels silky-smooth.
+    private fun enableHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.modeId != window.attributes.preferredDisplayModeId) {
+                window.attributes = window.attributes.apply {
+                    preferredDisplayModeId = bestMode.modeId
+                }
+            }
+        } catch (_: Exception) {
+            // Safely ignore on OEM ROMs that restrict display mode switching
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         if (!shareIntentReady && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)) {

@@ -52,11 +52,16 @@ class ChatPage extends StatefulWidget {
   /// When `true` (e.g. inside the desktop split-view), hides the back button pill.
   final bool embedded;
 
+  /// When `false`, leaves the scaffold transparent so a parent full-bleed [TelegramWallpaper]
+  /// seamlessly covers both the sidebar and chat pane with zero seams.
+  final bool showWallpaper;
+
   const ChatPage({
     required this.peerFingerprint,
     this.initialDevice,
     this.initialFiles = const [],
     this.embedded = false,
+    this.showWallpaper = true,
     super.key,
   });
 
@@ -775,19 +780,20 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final isDesktop = checkPlatformIsDesktop();
 
     final scaffold = Scaffold(
-      backgroundColor: chatTheme.scaffoldBackground,
+      backgroundColor: widget.showWallpaper ? chatTheme.scaffoldBackground : Colors.transparent,
       body: Stack(
         children: [
             // 0. Authentic Telegram SVG pattern / custom wallpaper background
-            Positioned.fill(
-              child: TelegramWallpaper(
-                key: ValueKey('${activePreset.id}-${appearance.customWallpaperPath ?? ''}'),
-                preset: activePreset,
-                isDark: isDark,
-                customWallpaperPath: appearance.customWallpaperPath,
-                patternOpacity: appearance.patternOpacity,
+            if (widget.showWallpaper)
+              Positioned.fill(
+                child: TelegramWallpaper(
+                  key: ValueKey('${activePreset.id}-${appearance.customWallpaperPath ?? ''}'),
+                  preset: activePreset,
+                  isDark: isDark,
+                  customWallpaperPath: appearance.customWallpaperPath,
+                  patternOpacity: appearance.patternOpacity,
+                ),
               ),
-            ),
 
             // 1. Scrollable message timeline (scrolls behind floating Liquid Glass pills)
             Positioned.fill(

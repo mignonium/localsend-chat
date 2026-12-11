@@ -27,10 +27,15 @@ class ChatContactsSidebar extends StatefulWidget {
   final ValueChanged<ChatPeerEntry> onSelectPeer;
   final ValueChanged<Device>? onConnectManualDevice;
 
+  /// When `true` (desktop split-view), renders as an official Telegram Web A floating rounded card
+  /// over the full-bleed wallpaper instead of a rigid flush column.
+  final bool floatingCard;
+
   const ChatContactsSidebar({
     required this.selectedPeerFingerprint,
     required this.onSelectPeer,
     this.onConnectManualDevice,
+    this.floatingCard = false,
     super.key,
   });
 
@@ -133,11 +138,31 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
       ChatSilentReceiveMode.askEveryTime => '弹窗确认',
     };
 
-    final sidebarBg = isDark ? const Color(0xFF141820) : const Color(0xFFF6F7FA);
-    final topPadding = MediaQuery.viewPaddingOf(context).top;
+    final sidebarBg = widget.floatingCard
+        ? (isDark ? const Color(0xEB15171D) : const Color(0xF0FFFFFF))
+        : (isDark ? const Color(0xFF141820) : const Color(0xFFF6F7FA));
+    final topPadding = widget.floatingCard ? 0.0 : MediaQuery.viewPaddingOf(context).top;
 
     return Container(
-      color: sidebarBg,
+      margin: widget.floatingCard ? const EdgeInsets.fromLTRB(12, 12, 0, 12) : EdgeInsets.zero,
+      decoration: widget.floatingCard
+          ? BoxDecoration(
+              color: sidebarBg,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: isDark ? Colors.white.withValues(alpha: 0.11) : Colors.black.withValues(alpha: 0.08),
+                width: 0.7,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.48 : 0.12),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            )
+          : BoxDecoration(color: sidebarBg),
+      clipBehavior: widget.floatingCard ? Clip.antiAlias : Clip.none,
       child: Column(
         children: [
           // Top Telegram-style self identity + quick controls header

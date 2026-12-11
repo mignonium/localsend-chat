@@ -219,20 +219,9 @@ class _TelegramWallpaperPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
 
-    // 1. Base gradient canvas
+    // 1. Base canvas (pure deep OLED black in dark mode like official Telegram, soft pastel gradient in light mode)
     if (isDark) {
       canvas.drawRect(rect, Paint()..color = preset.darkCanvas);
-      final glowPaint = Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-0.55, -0.55),
-          radius: 1.35,
-          colors: [
-            preset.darkPatternColors.first.withValues(alpha: 0.11),
-            preset.darkPatternColors.last.withValues(alpha: 0.05),
-            preset.darkCanvas.withValues(alpha: 0.0),
-          ],
-        ).createShader(rect);
-      canvas.drawRect(rect, glowPaint);
     } else {
       final bgPaint = Paint()
         ..shader = LinearGradient(

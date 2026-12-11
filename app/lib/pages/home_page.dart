@@ -11,12 +11,14 @@ import 'package:localsend_app/model/chat/local_self_device.dart';
 import 'package:localsend_app/pages/chat_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
+import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/widget/chat/chat_contacts_sidebar.dart';
+import 'package:localsend_app/widget/chat/telegram_wallpaper.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:refena_flutter/refena_flutter.dart';
 
@@ -137,6 +139,7 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
     final vm = context.watch(homePageControllerProvider);
     final peers = ref.watch(chatPeersProvider);
     final pendingFiles = ref.watch(selectedSendingFilesProvider);
+    final appearance = ref.watch(chatAppearanceProvider);
     final chatTheme = ChatThemeData.of(context);
 
     if (vm.currentTab == HomeTab.settings) {
@@ -160,6 +163,7 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
 
         final sidebar = ChatContactsSidebar(
           selectedPeerFingerprint: isSplitView ? _selectedPeerFp : null,
+          floatingCard: isSplitView,
           onSelectPeer: (entry) => _openPeer(
             isSplitView: isSplitView,
             peerFingerprint: entry.device.fingerprint,
@@ -175,25 +179,41 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
         Widget content;
         if (isSplitView) {
           content = Scaffold(
-            body: Row(
+            backgroundColor: chatTheme.isDark ? appearance.preset.darkCanvas : chatTheme.scaffoldBackground,
+            body: Stack(
               children: [
-                SizedBox(
-                  width: 312,
-                  child: sidebar,
-                ),
-                VerticalDivider(
-                  width: 0.6,
-                  thickness: 0.6,
-                  color: chatTheme.dividerColor,
-                ),
-                Expanded(
-                  child: ChatPage(
-                    key: ValueKey('split-chat-$_selectedPeerFp'),
-                    peerFingerprint: _selectedPeerFp,
-                    initialDevice: activeDevice,
-                    initialFiles: pendingFiles,
-                    embedded: true,
+                // Full-bleed Telegram wallpaper spanning the entire window (zero edge seams!)
+                Positioned.fill(
+                  child: TelegramWallpaper(
+                    key: ValueKey('home-wp-${appearance.preset.id}-${appearance.customWallpaperPath ?? ''}'),
+                    preset: appearance.preset,
+                    isDark: chatTheme.isDark,
+                    customWallpaperPath: appearance.customWallpaperPath,
+                    patternOpacity: appearance.patternOpacity,
                   ),
+                ),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 316,
+                      child: sidebar,
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 840),
+                          child: ChatPage(
+                            key: ValueKey('split-chat-$_selectedPeerFp'),
+                            peerFingerprint: _selectedPeerFp,
+                            initialDevice: activeDevice,
+                            initialFiles: pendingFiles,
+                            embedded: true,
+                            showWallpaper: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
