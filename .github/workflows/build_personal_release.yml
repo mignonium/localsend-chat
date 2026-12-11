@@ -25,11 +25,27 @@ jobs:
       - name: Prepare Rust toolchain
         run: rustup show
 
-      - name: Install Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: "stable"
+      - name: Install Flutter (Windows native)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $flutterZip = "${{ runner.temp }}\flutter_windows_${{ env.FLUTTER_VERSION }}-stable.zip"
+          $flutterRoot = "C:\flutter-sdk"
+          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_${{ env.FLUTTER_VERSION }}-stable.zip"
+          Write-Host "Downloading Flutter from $url ..."
+          & curl.exe -fsSL --retry 4 --retry-delay 5 -o $flutterZip $url
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path $flutterRoot | Out-Null
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            & 7z x $flutterZip "-o$flutterRoot" -y | Out-Null
+          } else {
+            & tar -xf $flutterZip -C $flutterRoot
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Force $flutterZip -ErrorAction SilentlyContinue
+          "$flutterRoot\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$flutterRoot\flutter\bin\flutter.bat" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Required by app/windows/CMakeLists.txt install step
       - name: Build MSIX helper
