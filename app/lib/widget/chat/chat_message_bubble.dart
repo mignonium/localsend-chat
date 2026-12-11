@@ -3,9 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
-import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
-import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/widget/chat/chat_context_menu.dart';
 import 'package:localsend_app/widget/chat/chat_file_card.dart';
 import 'package:localsend_app/widget/chat/chat_image_bubble.dart';
 import 'package:localsend_app/widget/chat/chat_link_card.dart';
@@ -20,6 +19,7 @@ class ChatMessageItem extends StatelessWidget {
   final bool groupedWithPrevious;
   final bool groupedWithNext;
   final bool animateEntrance;
+  final bool isHighlighted;
   final VoidCallback onTogglePin;
   final VoidCallback onToggleFavorite;
   final VoidCallback onDelete;
@@ -31,6 +31,7 @@ class ChatMessageItem extends StatelessWidget {
     required this.groupedWithPrevious,
     required this.groupedWithNext,
     required this.animateEntrance,
+    this.isHighlighted = false,
     required this.onTogglePin,
     required this.onToggleFavorite,
     required this.onDelete,
@@ -97,25 +98,34 @@ class ChatMessageItem extends StatelessWidget {
             ),
           Align(
             alignment: isSent ? Alignment.centerRight : Alignment.centerLeft,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: isSent ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-              children: [
-                GestureDetector(
-                  onLongPressStart: (details) => _showContextMenu(context, details.globalPosition),
-                  onSecondaryTapDown: (details) => _showContextMenu(context, details.globalPosition),
-                  child: contentWidget,
-                ),
-                if (showExternalStatus || message.isPinned || message.isFavorite)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
-                    child: _MessageMetaRow(
-                      message: message,
-                      showStatus: showExternalStatus,
-                      onRetry: onRetry,
-                    ),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              padding: isHighlighted ? const EdgeInsets.all(4) : EdgeInsets.zero,
+              decoration: BoxDecoration(
+                color: isHighlighted ? chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.24 : 0.14) : Colors.transparent,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: isSent ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  GestureDetector(
+                    onLongPressStart: (details) => _showContextMenu(context, details.globalPosition),
+                    onSecondaryTapDown: (details) => _showContextMenu(context, details.globalPosition),
+                    child: contentWidget,
                   ),
-              ],
+                  if (showExternalStatus || message.isPinned || message.isFavorite)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4, left: 4, right: 4),
+                      child: _MessageMetaRow(
+                        message: message,
+                        showStatus: showExternalStatus,
+                        onRetry: onRetry,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ],
@@ -141,107 +151,34 @@ class ChatMessageItem extends StatelessWidget {
   }
 
   Future<void> _showContextMenu(BuildContext context, Offset globalPosition) async {
-    final chatTheme = ChatThemeData.of(context);
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
-
-    final primaryPath = message.primaryPath;
-    final canOpenFolder =
-        checkPlatformIsDesktop() && primaryPath != null && isDirectLocalFilePath(primaryPath) && checkLocalPathExistsSync(primaryPath);
-
-    final selected = await showMenu<String>(
+    final selected = await showChatFrostedContextMenu(
       context: context,
-      color: chatTheme.cardBackground,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: chatTheme.cardBorder, width: ChatThemeData.hairlineBorderWidth),
-      ),
-      position: RelativeRect.fromRect(
-        globalPosition & const Size(1, 1),
-        Offset.zero & overlay.size,
-      ),
-      items: [
-        PopupMenuItem<String>(
-          value: 'copy',
-          child: Row(
-            children: [
-              Icon(LucideIcons.copy, size: 15, color: chatTheme.primaryText),
-              const SizedBox(width: 10),
-              Text(message.isFileBased ? '复制路径' : '复制内容', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
-            ],
-          ),
-        ),
-        if (canOpenFolder)
-          PopupMenuItem<String>(
-            value: 'folder',
-            child: Row(
-              children: [
-                Icon(LucideIcons.folderOpen, size: 15, color: chatTheme.primaryText),
-                const SizedBox(width: 10),
-                Text('打开所在文件夹', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
-              ],
-            ),
-          ),
-        PopupMenuItem<String>(
-          value: 'pin',
-          child: Row(
-            children: [
-              Icon(LucideIcons.pin, size: 15, color: chatTheme.primaryText),
-              const SizedBox(width: 10),
-              Text(message.isPinned ? '取消置顶' : '置顶消息', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
-            ],
-          ),
-        ),
-        PopupMenuItem<String>(
-          value: 'favorite',
-          child: Row(
-            children: [
-              Icon(LucideIcons.star, size: 15, color: chatTheme.primaryText),
-              const SizedBox(width: 10),
-              Text(message.isFavorite ? '取消收藏' : '收藏消息', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
-            ],
-          ),
-        ),
-        if (message.status == ChatMessageStatus.failed && onRetry != null)
-          PopupMenuItem<String>(
-            value: 'retry',
-            child: Row(
-              children: [
-                Icon(LucideIcons.refreshCw, size: 15, color: chatTheme.accentBlue),
-                const SizedBox(width: 10),
-                Text('重新发送', style: TextStyle(fontSize: 13, color: chatTheme.accentBlue)),
-              ],
-            ),
-          ),
-        PopupMenuItem<String>(
-          value: 'delete',
-          child: Row(
-            children: [
-              Icon(LucideIcons.trash2, size: 15, color: chatTheme.failedRed),
-              const SizedBox(width: 10),
-              Text('删除记录', style: TextStyle(fontSize: 13, color: chatTheme.failedRed)),
-            ],
-          ),
-        ),
-      ],
+      globalPosition: globalPosition,
+      message: message,
+      canResend: onRetry != null,
     );
 
     if (selected == null) return;
+    final primaryPath = message.primaryPath;
     switch (selected) {
-      case 'copy':
+      case ChatContextMenuAction.copy:
         final copyText = message.isFileBased ? message.content.join('\n') : message.textContent;
         await Clipboard.setData(ClipboardData(text: copyText));
-      case 'folder':
+      case ChatContextMenuAction.openFolder:
         if (primaryPath != null) {
-          await openFolder(folderPath: p.dirname(primaryPath), fileName: p.basename(primaryPath));
+          if (primaryPath.startsWith('content://')) {
+            await openFolder(folderPath: primaryPath);
+          } else {
+            await openFolder(folderPath: p.dirname(primaryPath), fileName: p.basename(primaryPath));
+          }
         }
-      case 'pin':
+      case ChatContextMenuAction.togglePin:
         onTogglePin();
-      case 'favorite':
+      case ChatContextMenuAction.toggleFavorite:
         onToggleFavorite();
-      case 'retry':
+      case ChatContextMenuAction.resend:
         onRetry?.call();
-      case 'delete':
+      case ChatContextMenuAction.delete:
         onDelete();
     }
   }

@@ -16,10 +16,13 @@ import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
+import 'package:localsend_app/util/chat_search_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/util/ui/asset_picker_translated_text_delegate.dart';
+import 'package:localsend_app/widget/chat/chat_filter_bar.dart';
+import 'package:localsend_app/widget/chat/chat_invalid_files_dialog.dart';
 import 'package:localsend_app/widget/chat/chat_message_bubble.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -47,13 +50,21 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> with Refena {
   final TextEditingController _inputController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
+  final FocusNode _searchFocusNode = FocusNode();
   late final FocusNode _inputFocusNode;
 
   final Set<String> _seenMessageIds = {};
+  final Map<String, GlobalKey> _messageItemKeys = {};
   bool _capturedInitialMessages = false;
   bool _isDraggingFiles = false;
   bool _hasInputText = false;
+  bool _searchExpanded = false;
+  ChatFilterTab _selectedTab = ChatFilterTab.all;
+  int _pinnedBannerIndex = 0;
+  String? _highlightedMessageId;
+  Timer? _highlightTimer;
   late List<CrossFile> _pendingAttachments;
 
   @override
@@ -61,16 +72,146 @@ class _ChatPageState extends State<ChatPage> with Refena {
     super.initState();
     _pendingAttachments = List<CrossFile>.from(widget.initialFiles);
     _inputController.addListener(_onInputChanged);
+    _searchController.addListener(_onSearchChanged);
     _inputFocusNode = FocusNode(onKeyEvent: _handleDesktopKeyEvent);
   }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
     _inputController.removeListener(_onInputChanged);
+    _searchController.removeListener(_onSearchChanged);
     _inputController.dispose();
+    _searchController.dispose();
     _scrollController.dispose();
+    _searchFocusNode.dispose();
     _inputFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onSearchChanged() {
+    setState(() {});
+  }
+
+  void _toggleSearchBar() {
+    setState(() {
+      _searchExpanded = !_searchExpanded;
+      if (!_searchExpanded && _searchController.text.isNotEmpty) {
+        _searchController.clear();
+      }
+    });
+    if (_searchExpanded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _searchFocusNode.requestFocus();
+        }
+      });
+    } else {
+      _searchFocusNode.unfocus();
+    }
+  }
+
+  GlobalKey _keyForMessage(String messageId) {
+    return _messageItemKeys.putIfAbsent(messageId, () => GlobalKey(debugLabel: 'chat-msg-$messageId'));
+  }
+
+  void _highlightMessage(String messageId) {
+    _highlightTimer?.cancel();
+    setState(() => _highlightedMessageId = messageId);
+    _highlightTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted && _highlightedMessageId == messageId) {
+        setState(() => _highlightedMessageId = null);
+      }
+    });
+  }
+
+  Future<void> _scrollToPinnedMessage(List<ChatMessage> allMessages, List<ChatMessage> pinnedMessages) async {
+    if (pinnedMessages.isEmpty) return;
+    final safeIndex = _pinnedBannerIndex.clamp(0, pinnedMessages.length - 1);
+    final target = pinnedMessages[safeIndex];
+
+    // Cycle to the next pinned message on subsequent clicks when multiple exist.
+    if (pinnedMessages.length > 1) {
+      setState(() {
+        _pinnedBannerIndex = (safeIndex + 1) % pinnedMessages.length;
+      });
+    }
+
+    // Ensure the target message is visible if current filter/search excludes it.
+    final currentFiltered = filterChatMessages(
+      messages: allMessages,
+      tab: _selectedTab,
+      query: _searchController.text,
+    );
+    final visibleList = currentFiltered.any((m) => m.id == target.id) ? currentFiltered : allMessages;
+    if (!identical(visibleList, currentFiltered)) {
+      setState(() {
+        _selectedTab = ChatFilterTab.all;
+        _searchController.clear();
+      });
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+
+    await _scrollToMessageId(target.id, visibleList);
+  }
+
+  Future<void> _scrollToMessageId(String messageId, List<ChatMessage> visibleMessages) async {
+    final existingContext = _messageItemKeys[messageId]?.currentContext;
+    if (existingContext != null && existingContext.mounted) {
+      await Scrollable.ensureVisible(
+        existingContext,
+        duration: const Duration(milliseconds: 360),
+        curve: Curves.easeOutCubic,
+        alignment: 0.5,
+      );
+      _highlightMessage(messageId);
+      return;
+    }
+
+    if (!_scrollController.hasClients) {
+      _highlightMessage(messageId);
+      return;
+    }
+
+    final chronoIndex = visibleMessages.indexWhere((m) => m.id == messageId);
+    if (chronoIndex == -1) return;
+
+    final reversedIndex = visibleMessages.length - 1 - chronoIndex;
+    final estimatedOffset = (reversedIndex * 84.0).clamp(0.0, _scrollController.position.maxScrollExtent);
+
+    await _scrollController.animateTo(
+      estimatedOffset,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+
+    if (!mounted) return;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+
+    final mountedContext = _messageItemKeys[messageId]?.currentContext;
+    if (mountedContext != null && mountedContext.mounted) {
+      await Scrollable.ensureVisible(
+        mountedContext,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        alignment: 0.5,
+      );
+    }
+    _highlightMessage(messageId);
+  }
+
+  Future<void> _handleResendMessage(ChatMessage message) async {
+    final isPeerOnline =
+        isLocalSelfFingerprint(widget.peerFingerprint) || ref.read(nearbyDevicesProvider).allDevices[widget.peerFingerprint] != null;
+    await ref.notifier(offlineQueueProvider).retryMessage(message);
+    if (!mounted) return;
+    if (!isPeerOnline) {
+      _showToast('对方当前仍离线，上线后将自动静默发送');
+    } else {
+      _showToast('正在重新发送...');
+    }
   }
 
   void _onInputChanged() {
@@ -340,6 +481,16 @@ class _ChatPageState extends State<ChatPage> with Refena {
   }
 
   Future<void> _cleanupInvalidFiles() async {
+    final currentMessages = ref.read(chatProvider).messagesFor(widget.peerFingerprint);
+    final report = scanInvalidFileMessages(currentMessages);
+    final confirmed = await showInvalidFileAuditDialog(
+      context: context,
+      report: report,
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+
     final result = await ref
         .redux(chatProvider)
         .dispatchAsyncTakeResult(
@@ -347,7 +498,7 @@ class _ChatPageState extends State<ChatPage> with Refena {
         );
     if (!mounted) return;
     if (result.totalCleaned == 0) {
-      _showToast('当前会话没有失效的文件记录');
+      _showToast('当前会话没有需要清理的失效记录');
     } else {
       _showToast('已清理 ${result.removedMessages} 条失效记录，剔除 ${result.prunedPaths} 个失效路径');
     }
@@ -409,13 +560,20 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final favoriteEntry = favorites.firstWhereOrNull((f) => f.fingerprint == widget.peerFingerprint);
     final peerTitle = isSelf ? localSelfAlias : (favoriteEntry?.alias ?? peerDevice.alias);
 
-    final messages = chatState.messagesFor(widget.peerFingerprint);
-    final pendingCount = messages.where((m) => m.status == ChatMessageStatus.pendingOffline).length;
+    final allMessages = chatState.messagesFor(widget.peerFingerprint);
+    final pinnedMessages = allMessages.where((m) => m.isPinned).toList().reversed.toList();
+    final filteredMessages = filterChatMessages(
+      messages: allMessages,
+      tab: _selectedTab,
+      query: _searchController.text,
+    );
+    final hasActiveFilter = _selectedTab != ChatFilterTab.all || _searchController.text.trim().isNotEmpty;
+    final pendingCount = allMessages.where((m) => m.status == ChatMessageStatus.pendingOffline).length;
 
     // Record existing messages on first paint so only newly arriving messages play the entrance animation.
     if (!_capturedInitialMessages) {
       _capturedInitialMessages = true;
-      for (final m in messages) {
+      for (final m in allMessages) {
         _seenMessageIds.add(m.id);
       }
     }
@@ -423,7 +581,10 @@ class _ChatPageState extends State<ChatPage> with Refena {
     final topInset = MediaQuery.viewPaddingOf(context).top;
     final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     const headerContentHeight = 56.0;
-    final headerTotalHeight = topInset + headerContentHeight;
+    const segmentedBarHeight = 42.0;
+    final searchBarHeight = _searchExpanded ? 42.0 : 0.0;
+    final pinnedBannerHeight = pinnedMessages.isNotEmpty ? 48.0 : 0.0;
+    final headerTotalHeight = topInset + headerContentHeight + segmentedBarHeight + searchBarHeight + pinnedBannerHeight;
     final listBottomPadding = (_pendingAttachments.isNotEmpty ? 132.0 : 90.0) + bottomInset;
 
     return DropTarget(
@@ -445,13 +606,26 @@ class _ChatPageState extends State<ChatPage> with Refena {
           children: [
             // 1. Scrollable message timeline (scrolls behind frosted top & bottom bars)
             Positioned.fill(
-              child: messages.isEmpty
+              child: allMessages.isEmpty
                   ? _EmptyChatPlaceholder(
                       isSelf: isSelf,
                       isOnline: isOnline,
                       peerTitle: peerTitle,
                       topPadding: headerTotalHeight,
                       bottomPadding: listBottomPadding,
+                    )
+                  : filteredMessages.isEmpty
+                  ? _FilteredEmptyPlaceholder(
+                      selectedTab: _selectedTab,
+                      query: _searchController.text,
+                      topPadding: headerTotalHeight,
+                      bottomPadding: listBottomPadding,
+                      onReset: () {
+                        setState(() {
+                          _selectedTab = ChatFilterTab.all;
+                          _searchController.clear();
+                        });
+                      },
                     )
                   : ListView.builder(
                       controller: _scrollController,
@@ -461,12 +635,12 @@ class _ChatPageState extends State<ChatPage> with Refena {
                         top: headerTotalHeight + 12,
                         bottom: listBottomPadding,
                       ),
-                      itemCount: messages.length,
+                      itemCount: filteredMessages.length,
                       itemBuilder: (context, reversedIndex) {
-                        final chronologicalIndex = messages.length - 1 - reversedIndex;
-                        final message = messages[chronologicalIndex];
-                        final prevMessage = chronologicalIndex > 0 ? messages[chronologicalIndex - 1] : null;
-                        final nextMessage = chronologicalIndex < messages.length - 1 ? messages[chronologicalIndex + 1] : null;
+                        final chronologicalIndex = filteredMessages.length - 1 - reversedIndex;
+                        final message = filteredMessages[chronologicalIndex];
+                        final prevMessage = chronologicalIndex > 0 ? filteredMessages[chronologicalIndex - 1] : null;
+                        final nextMessage = chronologicalIndex < filteredMessages.length - 1 ? filteredMessages[chronologicalIndex + 1] : null;
 
                         final showTimestamp =
                             prevMessage == null || message.timestamp.difference(prevMessage.timestamp) > ChatThemeData.timestampGroupThreshold;
@@ -485,13 +659,19 @@ class _ChatPageState extends State<ChatPage> with Refena {
                           _seenMessageIds.add(message.id);
                         }
 
+                        final canResend =
+                            !isSelf &&
+                            message.isSent &&
+                            (message.status == ChatMessageStatus.failed || message.status == ChatMessageStatus.pendingOffline);
+
                         return ChatMessageItem(
-                          key: ValueKey(message.id),
+                          key: _keyForMessage(message.id),
                           message: message,
                           showTimestamp: showTimestamp,
                           groupedWithPrevious: groupedWithPrevious,
                           groupedWithNext: groupedWithNext,
                           animateEntrance: shouldAnimate,
+                          isHighlighted: _highlightedMessageId == message.id,
                           onTogglePin: () {
                             unawaited(
                               ref
@@ -528,113 +708,174 @@ class _ChatPageState extends State<ChatPage> with Refena {
                                   ),
                             );
                           },
-                          onRetry: message.status == ChatMessageStatus.failed
-                              ? () => unawaited(ref.notifier(offlineQueueProvider).retryMessage(message))
-                              : null,
+                          onRetry: canResend ? () => unawaited(_handleResendMessage(message)) : null,
                         );
                       },
                     ),
             ),
 
-            // 2. Frosted glass macOS top navigation bar
+            // 2. Frosted glass macOS top navigation bar + collapsible search + segmented control + pinned banner
             Positioned(
               top: 0,
               left: 0,
               right: 0,
-              child: ChatGlassContainer(
-                border: Border(
-                  bottom: BorderSide(
-                    color: chatTheme.glassBorder,
-                    width: ChatThemeData.hairlineBorderWidth,
-                  ),
-                ),
-                padding: EdgeInsets.fromLTRB(8, topInset + 6, 8, 8),
-                child: SizedBox(
-                  height: headerContentHeight - 14,
-                  child: Row(
-                    children: [
-                      _GlassCircleIconButton(
-                        icon: LucideIcons.chevronLeft,
-                        tooltip: '返回',
-                        onPressed: () => Navigator.of(context).maybePop(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ChatGlassContainer(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: chatTheme.glassBorder,
+                        width: ChatThemeData.hairlineBorderWidth,
                       ),
-                      const SizedBox(width: 6),
-                      _PeerAvatarBadge(
-                        isSelf: isSelf,
-                        deviceType: peerDevice.deviceType,
-                        isOnline: isOnline,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              peerTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                                color: chatTheme.primaryText,
-                                height: 1.2,
+                    ),
+                    padding: EdgeInsets.fromLTRB(8, topInset + 6, 8, 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          height: headerContentHeight - 14,
+                          child: Row(
+                            children: [
+                              _GlassCircleIconButton(
+                                icon: LucideIcons.chevronLeft,
+                                tooltip: '返回',
+                                onPressed: () => Navigator.of(context).maybePop(),
                               ),
-                            ),
-                            const SizedBox(height: 1),
-                            _PeerSubtitleRow(
-                              isSelf: isSelf,
-                              isOnline: isOnline,
-                              device: peerDevice,
-                              pendingCount: pendingCount,
-                            ),
-                          ],
-                        ),
-                      ),
-                      PopupMenuButton<String>(
-                        tooltip: '会话选项',
-                        color: chatTheme.cardBackground,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          side: BorderSide(color: chatTheme.cardBorder, width: ChatThemeData.hairlineBorderWidth),
-                        ),
-                        onSelected: (value) {
-                          if (value == 'cleanup') {
-                            unawaited(_cleanupInvalidFiles());
-                          } else if (value == 'clear') {
-                            unawaited(_confirmClearHistory());
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          PopupMenuItem<String>(
-                            value: 'cleanup',
-                            child: Row(
-                              children: [
-                                Icon(LucideIcons.fileX, size: 15, color: chatTheme.primaryText),
-                                const SizedBox(width: 10),
-                                Text('一键清理失效文件记录', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
-                              ],
-                            ),
+                              const SizedBox(width: 6),
+                              _PeerAvatarBadge(
+                                isSelf: isSelf,
+                                deviceType: peerDevice.deviceType,
+                                isOnline: isOnline,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      peerTitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: chatTheme.primaryText,
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    _PeerSubtitleRow(
+                                      isSelf: isSelf,
+                                      isOnline: isOnline,
+                                      device: peerDevice,
+                                      pendingCount: pendingCount,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              _GlassCircleIconButton(
+                                icon: LucideIcons.search,
+                                iconSize: 18,
+                                iconColor: (_searchExpanded || _searchController.text.trim().isNotEmpty)
+                                    ? chatTheme.accentBlue
+                                    : chatTheme.primaryText,
+                                tooltip: _searchExpanded ? '收起搜索' : '搜索聊天记录',
+                                onPressed: _toggleSearchBar,
+                              ),
+                              PopupMenuButton<String>(
+                                tooltip: '会话选项',
+                                color: chatTheme.cardBackground,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                  side: BorderSide(color: chatTheme.cardBorder, width: ChatThemeData.hairlineBorderWidth),
+                                ),
+                                onSelected: (value) {
+                                  if (value == 'cleanup') {
+                                    unawaited(_cleanupInvalidFiles());
+                                  } else if (value == 'clear') {
+                                    unawaited(_confirmClearHistory());
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  PopupMenuItem<String>(
+                                    value: 'cleanup',
+                                    child: Row(
+                                      children: [
+                                        Icon(LucideIcons.fileX, size: 15, color: chatTheme.primaryText),
+                                        const SizedBox(width: 10),
+                                        Text('清理失效文件记录', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
+                                      ],
+                                    ),
+                                  ),
+                                  PopupMenuItem<String>(
+                                    value: 'clear',
+                                    child: Row(
+                                      children: [
+                                        Icon(LucideIcons.trash2, size: 15, color: chatTheme.failedRed),
+                                        const SizedBox(width: 10),
+                                        Text('清空当前记录', style: TextStyle(fontSize: 13, color: chatTheme.failedRed)),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Icon(LucideIcons.ellipsis, size: 19, color: chatTheme.primaryText),
+                                ),
+                              ),
+                            ],
                           ),
-                          PopupMenuItem<String>(
-                            value: 'clear',
-                            child: Row(
-                              children: [
-                                Icon(LucideIcons.trash2, size: 15, color: chatTheme.failedRed),
-                                const SizedBox(width: 10),
-                                Text('清空当前记录', style: TextStyle(fontSize: 13, color: chatTheme.failedRed)),
-                              ],
-                            ),
-                          ),
-                        ],
-                        child: Padding(
-                          padding: const EdgeInsets.all(8),
-                          child: Icon(LucideIcons.ellipsis, size: 19, color: chatTheme.primaryText),
                         ),
-                      ),
-                    ],
+                        // Collapsible macOS Spotlight-style search bar
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          child: _searchExpanded
+                              ? Padding(
+                                  padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+                                  child: ChatSearchBar(
+                                    controller: _searchController,
+                                    focusNode: _searchFocusNode,
+                                    matchCount: hasActiveFilter ? filteredMessages.length : null,
+                                    onClear: () => _searchController.clear(),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                        // Persistent macOS Segmented Control
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+                          child: ChatSegmentedControl(
+                            selectedTab: _selectedTab,
+                            onChanged: (tab) => setState(() => _selectedTab = tab),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                  if (pinnedMessages.isNotEmpty)
+                    ChatPinnedBanner(
+                      pinnedMessages: pinnedMessages,
+                      activeIndex: _pinnedBannerIndex,
+                      onTapBanner: () => unawaited(_scrollToPinnedMessage(allMessages, pinnedMessages)),
+                      onUnpinActive: () {
+                        final safeIndex = _pinnedBannerIndex.clamp(0, pinnedMessages.length - 1);
+                        final activePinned = pinnedMessages[safeIndex];
+                        unawaited(
+                          ref
+                              .redux(chatProvider)
+                              .dispatchAsync(
+                                TogglePinChatMessageAction(
+                                  peerFingerprint: widget.peerFingerprint,
+                                  messageId: activePinned.id,
+                                ),
+                              ),
+                        );
+                      },
+                    ),
+                ],
               ),
             ),
 
@@ -897,11 +1138,15 @@ class _GlassCircleIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback onPressed;
+  final double iconSize;
+  final Color? iconColor;
 
   const _GlassCircleIconButton({
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.iconSize = 22,
+    this.iconColor,
   });
 
   @override
@@ -918,7 +1163,7 @@ class _GlassCircleIconButton extends StatelessWidget {
           child: SizedBox(
             width: 36,
             height: 36,
-            child: Icon(icon, size: 22, color: chatTheme.accentBlue),
+            child: Icon(icon, size: iconSize, color: iconColor ?? chatTheme.accentBlue),
           ),
         ),
       ),
@@ -1083,6 +1328,78 @@ class _EmptyChatPlaceholder extends StatelessWidget {
                 color: chatTheme.secondaryText,
                 height: 1.45,
               ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilteredEmptyPlaceholder extends StatelessWidget {
+  final ChatFilterTab selectedTab;
+  final String query;
+  final double topPadding;
+  final double bottomPadding;
+  final VoidCallback onReset;
+
+  const _FilteredEmptyPlaceholder({
+    required this.selectedTab,
+    required this.query,
+    required this.topPadding,
+    required this.bottomPadding,
+    required this.onReset,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final chatTheme = ChatThemeData.of(context);
+    final trimmed = query.trim();
+    final description = trimmed.isNotEmpty
+        ? '在「${selectedTab.label}」下未找到包含 “$trimmed” 的消息'
+        : '当前会话暂无「${selectedTab.label}」分类的消息';
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(32, topPadding + 24, 32, bottomPadding + 24),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: chatTheme.timestampText.withValues(alpha: chatTheme.isDark ? 0.18 : 0.10),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              alignment: Alignment.center,
+              child: Icon(LucideIcons.search, size: 22, color: chatTheme.timestampText),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '没有匹配的消息',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: chatTheme.primaryText,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              description,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: chatTheme.secondaryText),
+            ),
+            const SizedBox(height: 14),
+            TextButton(
+              onPressed: onReset,
+              style: TextButton.styleFrom(
+                foregroundColor: chatTheme.accentBlue,
+                backgroundColor: chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.16 : 0.10),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              ),
+              child: const Text('重置筛选', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
             ),
           ],
         ),
