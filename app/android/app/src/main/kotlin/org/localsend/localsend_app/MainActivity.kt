@@ -14,6 +14,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.webkit.MimeTypeMap
@@ -54,6 +56,15 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableHighRefreshRate()
+        captureQuickClipboardExtra(intent)
+    }
+
+    override fun onDestroy() {
+        if (activeMethodChannel === flutterMethodChannel) {
+            activeMethodChannel = null
+        }
+        flutterMethodChannel = null
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -90,11 +101,24 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        if (captureQuickClipboardExtra(intent)) {
+            return
+        }
         if (!shareIntentReady && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE)) {
             pendingShareIntents.add(intent)
             return
         }
         super.onNewIntent(intent)
+    }
+
+    private var flutterMethodChannel: MethodChannel? = null
+
+    private fun captureQuickClipboardExtra(intent: Intent?): Boolean {
+        val text = intent?.getStringExtra(EXTRA_QUICK_CLIPBOARD_TEXT)?.trim()
+        if (text.isNullOrEmpty()) return false
+        intent.removeExtra(EXTRA_QUICK_CLIPBOARD_TEXT)
+        dispatchQuickClipboardText(text)
+        return true
     }
 
     private fun onShareIntentReady() {
@@ -109,6 +133,30 @@ class MainActivity : FlutterActivity() {
     // Overriding the static methods we need from the Java class, as described
     // in the documentation of `FlutterActivity.NewEngineIntentBuilder`
     companion object {
+        const val EXTRA_QUICK_CLIPBOARD_TEXT = "org.localsend.chat.EXTRA_QUICK_CLIPBOARD_TEXT"
+
+        @Volatile
+        private var activeMethodChannel: MethodChannel? = null
+
+        @Volatile
+        private var pendingQuickClipboardText: String? = null
+
+        fun dispatchQuickClipboardText(text: String): Boolean {
+            val channel = activeMethodChannel
+            if (channel == null) {
+                pendingQuickClipboardText = text
+                return false
+            }
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    channel.invokeMethod("onQuickClipboardText", text)
+                } catch (_: Exception) {
+                    pendingQuickClipboardText = text
+                }
+            }
+            return true
+        }
+
         fun withNewEngine(): NewEngineIntentBuilder {
             return NewEngineIntentBuilder(MainActivity::class.java)
         }
@@ -120,10 +168,13 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        val methodChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             CHANNEL
-        ).setMethodCallHandler { call, result ->
+        )
+        flutterMethodChannel = methodChannel
+        activeMethodChannel = methodChannel
+        methodChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickDirectory" -> {
                     pendingResult = result
@@ -172,6 +223,12 @@ class MainActivity : FlutterActivity() {
                 "shareIntentReady" -> {
                     onShareIntentReady()
                     result.success(null)
+                }
+
+                "takePendingQuickClipboardText" -> {
+                    val text = pendingQuickClipboardText
+                    pendingQuickClipboardText = null
+                    result.success(text)
                 }
 
                 "isAnimationsEnabled" -> {

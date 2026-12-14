@@ -31,30 +31,17 @@ class ChatPeerEntry {
 }
 
 /// Combines:
-/// 1. Built-in pinned virtual device (`local_self`: "文件传输助手 / 我自己") at the very top
-/// 2. Currently online LAN / signaling devices from [nearbyDevicesProvider]
-/// 3. Offline historical peers from [chatProvider] that have history or pending offline messages
+/// 1. Currently online LAN / signaling devices from [nearbyDevicesProvider]
+/// 2. Offline historical peers from [chatProvider] that have history or pending offline messages
+///
+/// (`local_self` is excluded from the visible contacts list per user preference.)
 final chatPeersProvider = ViewProvider<List<ChatPeerEntry>>((ref) {
   final nearbyMap = ref.watch(nearbyDevicesProvider).allDevices;
   final chatState = ref.watch(chatProvider);
   final favorites = ref.watch(favoritesProvider);
 
   final entries = <ChatPeerEntry>[];
-  final seen = <String>{};
-
-  // 1. Pinned virtual self memo device at top.
-  entries.add(
-    ChatPeerEntry(
-      device: localSelfDevice,
-      isSelf: true,
-      isOnline: true,
-      isFavorite: false,
-      displayName: localSelfAlias,
-      lastMessage: chatState.lastMessageFor(localSelfFingerprint),
-      pendingOfflineCount: 0,
-    ),
-  );
-  seen.add(localSelfFingerprint);
+  final seen = <String>{localSelfFingerprint};
 
   // 2. Online devices discovered via LAN / signaling (sorted by unread, then latest message).
   final onlineEntries = <ChatPeerEntry>[];

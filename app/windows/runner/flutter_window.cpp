@@ -32,11 +32,17 @@ bool FlutterWindow::OnCreate() {
           flutter_controller_->engine()->messenger(),
           "org.localsend.chat/windows_paste",
           &flutter::StandardMethodCodec::GetInstance());
+  clipboard_listener_registered_ =
+      (::AddClipboardFormatListener(GetHandle()) == TRUE);
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   return true;
 }
 
 void FlutterWindow::OnDestroy() {
+  if (clipboard_listener_registered_) {
+    ::RemoveClipboardFormatListener(GetHandle());
+    clipboard_listener_registered_ = false;
+  }
   paste_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -156,6 +162,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_CLIPBOARDUPDATE:
+      if (paste_channel_) {
+        const ULONGLONG now = ::GetTickCount64();
+        if (last_clipboard_update_tick_ == 0ULL ||
+            (now - last_clipboard_update_tick_) >= 150ULL) {
+          last_clipboard_update_tick_ = now;
+          paste_channel_->InvokeMethod("onWindowsClipboardChanged", nullptr);
+        }
+      }
+      return 0;
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);

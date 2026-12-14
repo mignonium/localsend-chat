@@ -9,6 +9,7 @@ import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/chat/chat_storage_repository.dart';
+import 'package:localsend_app/provider/chat/clipboard_sync_provider.dart';
 import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
@@ -127,7 +128,7 @@ void main() {
     expect(reloaded.read(chatProvider).messagesFor(localSelfFingerprint).map((e) => e.id), ['m1']);
   });
 
-  test('Local self virtual device is pinned at top and supports offline self-memo', () async {
+  test('Local self virtual device is hidden from visible contacts list while memo backend still works', () async {
     final container = RefenaContainer(
       overrides: [
         persistenceProvider.overrideWithValue(MockPersistenceService()),
@@ -140,8 +141,7 @@ void main() {
     addTearDown(container.disposeContainer);
 
     final peers = container.read(chatPeersProvider);
-    expect(peers.first.device.fingerprint, localSelfFingerprint);
-    expect(peers.first.displayName, localSelfAlias);
+    expect(peers.any((p) => p.device.fingerprint == localSelfFingerprint), isFalse);
 
     final msg = await container
         .notifier(offlineQueueProvider)
@@ -152,6 +152,7 @@ void main() {
     expect(msg.status, ChatMessageStatus.success);
     expect(msg.type, ChatMessageType.link);
     expect(container.read(chatProvider).messagesFor(localSelfFingerprint).length, 1);
+    expect(container.read(chatPeersProvider).any((p) => p.device.fingerprint == localSelfFingerprint), isFalse);
   });
 
   test('Sending to an offline peer queues message as pending_offline', () async {
@@ -451,5 +452,25 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
     expect(WindowsSystemProxy.isLocalOrPrivateHost('192.168.1.5'), isTrue);
     expect(WindowsSystemProxy.isLocalOrPrivateHost('localhost'), isTrue);
     expect(WindowsSystemProxy.isLocalOrPrivateHost('github.com'), isFalse);
+  });
+
+  test('Clipboard sync wire envelope encodes/decodes cleanly and ignores regular chat messages', () {
+    expect(decodeClipboardSyncPayload('hello world'), isNull);
+    expect(decodeClipboardSyncPayload('https://github.com/localsend/localsend'), isNull);
+
+    final encoded = encodeClipboardSyncPayload(
+      originFingerprint: 'pc-cert-123',
+      text: '多行剪贴板内容\n第二行 https://example.com',
+    );
+    expect(encoded, isNotNull);
+
+    final decoded = decodeClipboardSyncPayload(encoded);
+    expect(decoded, isNotNull);
+    expect(decoded!.originFingerprint, 'pc-cert-123');
+    expect(decoded.text, '多行剪贴板内容\n第二行 https://example.com');
+
+    // Empty or oversized (>12KB) text should not produce a sync envelope.
+    expect(encodeClipboardSyncPayload(originFingerprint: 'pc', text: '   '), isNull);
+    expect(encodeClipboardSyncPayload(originFingerprint: 'pc', text: 'a' * (maxClipboardSyncBytes + 100)), isNull);
   });
 }

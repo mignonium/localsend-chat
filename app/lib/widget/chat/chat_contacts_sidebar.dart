@@ -9,6 +9,7 @@ import 'package:localsend_app/pages/tabs/settings_tab.dart';
 import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
+import 'package:localsend_app/provider/chat/clipboard_sync_provider.dart';
 import 'package:localsend_app/provider/local_ip_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -195,6 +196,23 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
     }
   }
 
+  Future<void> _syncClipboardNow() async {
+    final count = await ref.notifier(clipboardSyncProvider).syncLocalClipboardIfChanged(force: true);
+    if (!mounted) return;
+    final msg = count > 0 ? '已将当前剪贴板同步至 $count 台在线设备' : '暂无可同步的剪贴板文本，或当前无在线设备';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xE622262E),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text(msg, style: const TextStyle(color: Colors.white, fontSize: 13)),
+          duration: const Duration(milliseconds: 1800),
+        ),
+      );
+  }
+
   void _openSettingsPage() {
     unawaited(
       Navigator.of(context).push(
@@ -374,7 +392,15 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
                     side: BorderSide(color: chatTheme.cardBorder, width: 0.6),
                   ),
                   onSelected: (value) {
-                    if (value == 'ip') {
+                    if (value == 'sync_clipboard') {
+                      unawaited(_syncClipboardNow());
+                    } else if (value == 'toggle_clipboard_sync') {
+                      unawaited(
+                        ref.redux(chatAppearanceProvider).dispatchAsync(
+                          SetClipboardSyncAction(!appearance.clipboardSyncEnabled),
+                        ),
+                      );
+                    } else if (value == 'ip') {
                       unawaited(_openAddressDialog());
                     } else if (value == 'history') {
                       unawaited(
@@ -393,6 +419,34 @@ class _ChatContactsSidebarState extends State<ChatContactsSidebar> with Refena {
                     }
                   },
                   itemBuilder: (_) => [
+                    PopupMenuItem<String>(
+                      value: 'sync_clipboard',
+                      child: Row(
+                        children: [
+                          Icon(LucideIcons.clipboardCopy, size: 15, color: accent),
+                          const SizedBox(width: 10),
+                          Text('同步剪贴板到在线设备', style: TextStyle(fontSize: 13, color: chatTheme.primaryText)),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'toggle_clipboard_sync',
+                      child: Row(
+                        children: [
+                          Icon(
+                            appearance.clipboardSyncEnabled ? LucideIcons.check : LucideIcons.clipboardX,
+                            size: 15,
+                            color: appearance.clipboardSyncEnabled ? chatTheme.onlineGreen : chatTheme.secondaryText,
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            appearance.clipboardSyncEnabled ? '剪贴板互通：已开启' : '剪贴板互通：已关闭',
+                            style: TextStyle(fontSize: 13, color: chatTheme.primaryText),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuDivider(),
                     PopupMenuItem<String>(
                       value: 'ip',
                       child: Row(

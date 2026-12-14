@@ -16,6 +16,7 @@ import 'package:localsend_app/provider/app_arguments_provider.dart';
 import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/chat/chat_storage_repository.dart';
+import 'package:localsend_app/provider/chat/clipboard_sync_provider.dart';
 import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/network/nearby_devices_provider.dart';
@@ -271,6 +272,7 @@ Future<void> postInit(BuildContext context, Ref ref, bool appStart) async {
     TransferNotification.setKeepAlive(true);
   }
   ref.notifier(offlineQueueProvider).ensureRetryHeartbeat();
+  unawaited(ref.notifier(clipboardSyncProvider).startListening());
 
   // ignore: dead_code
   if (webRTCEnabled) {

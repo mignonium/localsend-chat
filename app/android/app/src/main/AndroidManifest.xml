@@ -74,6 +74,21 @@
 
         </activity>
 
+        <!-- Invisible text-selection menu action ("传到电脑") for instant Android -> PC clipboard push -->
+        <activity
+            android:name=".ClipboardProcessTextActivity"
+            android:exported="true"
+            android:label="传到电脑"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:noHistory="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- Quick tile to launch the app -->
         <service
             android:name=".QuickTileService"

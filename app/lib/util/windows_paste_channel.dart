@@ -23,6 +23,7 @@ class WindowsPasteChannel {
   static const _channel = MethodChannel('org.localsend.chat/windows_paste');
   bool _initialized = false;
   final List<WindowsNativePasteHandler> _handlers = [];
+  final List<VoidCallback> _clipboardChangeListeners = [];
 
   void ensureInitialized() {
     if (_initialized || !checkPlatform([TargetPlatform.windows])) {
@@ -42,7 +43,23 @@ class WindowsPasteChannel {
     _handlers.remove(handler);
   }
 
+  void addClipboardChangeListener(VoidCallback listener) {
+    ensureInitialized();
+    _clipboardChangeListeners.remove(listener);
+    _clipboardChangeListeners.add(listener);
+  }
+
+  void removeClipboardChangeListener(VoidCallback listener) {
+    _clipboardChangeListeners.remove(listener);
+  }
+
   Future<dynamic> _handleMethodCall(MethodCall call) async {
+    if (call.method == 'onWindowsClipboardChanged') {
+      for (final listener in List<VoidCallback>.from(_clipboardChangeListeners)) {
+        listener();
+      }
+      return true;
+    }
     if (call.method != 'onNativePaste') {
       return null;
     }

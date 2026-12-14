@@ -102,6 +102,7 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     String? existingChatMessageId,
     bool revertToPendingOnUnreachable = false,
     bool silentOfflineFlush = false,
+    bool skipChatHistory = false,
   }) async {
     // Built-in virtual device ("文件传输助手 / 我自己"): strictly local self-memo, no network transfer.
     if (isLocalSelfDevice(target)) {
@@ -135,8 +136,8 @@ class SendNotifier extends Notifier<Map<String, SendSessionState>> {
     // can be mapped back to the corresponding file.
     final selectedFiles = files.map((file) => (id: _uuid.v4(), file: file)).toList();
 
-    // Hook outgoing transfer into persistent chat history.
-    if (target.fingerprint.isNotEmpty) {
+    // Hook outgoing transfer into persistent chat history (skipped for silent clipboard sync).
+    if (!skipChatHistory && target.fingerprint.isNotEmpty) {
       if (existingChatMessageId != null) {
         _sessionChatBindings[sessionId] = _SessionChatBinding(
           peerFingerprint: target.fingerprint,

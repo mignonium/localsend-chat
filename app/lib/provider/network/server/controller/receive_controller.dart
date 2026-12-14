@@ -14,6 +14,7 @@ import 'package:localsend_app/pages/receive_page.dart';
 import 'package:localsend_app/provider/app_arguments_provider.dart';
 import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_provider.dart';
+import 'package:localsend_app/provider/chat/clipboard_sync_provider.dart';
 import 'package:localsend_app/provider/device_info_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/provider/file_transfer_provider.dart';
@@ -150,6 +151,25 @@ class ReceiveController {
     };
 
     final message = server.getState().session?.message;
+
+    // Intercept silent LAN Universal Clipboard sync packets BEFORE chat history / ReceivePage.
+    final clipboardPayload = decodeClipboardSyncPayload(message);
+    if (clipboardPayload != null) {
+      final activeSession = server.getState().session!;
+      try {
+        await server.ref
+            .notifier(clipboardSyncProvider)
+            .onRemoteClipboardReceived(
+              payload: clipboardPayload,
+              senderAlias: activeSession.senderAlias,
+            );
+      } catch (e) {
+        _logger.warning('Clipboard sync receive handling failed', e);
+      }
+      await acceptFileRequest({});
+      return;
+    }
+
     if (shouldSilentReceive) {
       if (message != null) {
         final activeSession = server.getState().session!;

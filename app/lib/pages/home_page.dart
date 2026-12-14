@@ -7,12 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/config/init.dart';
 import 'package:localsend_app/gen/strings.g.dart';
-import 'package:localsend_app/model/chat/local_self_device.dart';
 import 'package:localsend_app/pages/chat_page.dart';
 import 'package:localsend_app/pages/home_page_controller.dart';
 import 'package:localsend_app/pages/tabs/settings_tab.dart';
 import 'package:localsend_app/provider/chat/chat_appearance_provider.dart';
 import 'package:localsend_app/provider/chat/chat_peers_provider.dart';
+import 'package:localsend_app/provider/chat/clipboard_sync_provider.dart';
 import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/network/scan_facade.dart';
 import 'package:localsend_app/provider/selection/selected_sending_files_provider.dart';
@@ -69,7 +69,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver {
-  String _selectedPeerFp = localSelfFingerprint;
+  String? _selectedPeerFp;
   Device? _manualDevice;
   bool _dragAndDropIndicator = false;
 
@@ -102,6 +102,15 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
           TransferNotification.setKeepAlive(true);
         }
         ref.notifier(offlineQueueProvider).ensureRetryHeartbeat();
+        if (checkPlatform([TargetPlatform.android])) {
+          // Android 10+ allows reading clipboard immediately when foregrounded:
+          // auto-sync newly copied text to paired online PCs.
+          unawaited(
+            Future<void>.delayed(const Duration(milliseconds: 220), () async {
+              await ref.notifier(clipboardSyncProvider).syncLocalClipboardIfChanged();
+            }),
+          );
+        }
       } catch (_) {}
     }
   }
@@ -166,11 +175,16 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
     return LayoutBuilder(
       builder: (context, constraints) {
         final isSplitView = constraints.maxWidth >= 760;
-        final selectedEntry = peers.firstWhereOrNull((p) => p.device.fingerprint == _selectedPeerFp);
-        final activeDevice = selectedEntry?.device ?? _manualDevice;
+        final selectedEntry = _selectedPeerFp != null
+            ? peers.firstWhereOrNull((p) => p.device.fingerprint == _selectedPeerFp)
+            : null;
+        final fallbackEntry = selectedEntry ?? (_manualDevice == null ? peers.firstOrNull : null);
+        final effectivePeerFp = selectedEntry?.device.fingerprint ??
+            (_manualDevice != null ? _selectedPeerFp : fallbackEntry?.device.fingerprint);
+        final activeDevice = selectedEntry?.device ?? _manualDevice ?? fallbackEntry?.device;
 
         final sidebar = ChatContactsSidebar(
-          selectedPeerFingerprint: isSplitView ? _selectedPeerFp : null,
+          selectedPeerFingerprint: isSplitView ? effectivePeerFp : null,
           floatingCard: isSplitView,
           onSelectPeer: (entry) => _openPeer(
             isSplitView: isSplitView,
@@ -185,7 +199,7 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
           onDeletedPeer: (deletedFp) {
             if (_selectedPeerFp == deletedFp && mounted) {
               setState(() {
-                _selectedPeerFp = localSelfFingerprint;
+                _selectedPeerFp = null;
                 _manualDevice = null;
               });
             }
@@ -215,21 +229,47 @@ class _HomePageState extends State<HomePage> with Refena, WidgetsBindingObserver
                       child: sidebar,
                     ),
                     Expanded(
-                      child: ChatPage(
-                        key: ValueKey('split-chat-$_selectedPeerFp'),
-                        peerFingerprint: _selectedPeerFp,
-                        initialDevice: activeDevice,
-                        initialFiles: pendingFiles,
-                        embedded: true,
-                        showWallpaper: false,
-                        onMergedToPeer: (mergedDevice) {
-                          if (!mounted) return;
-                          setState(() {
-                            _selectedPeerFp = mergedDevice.fingerprint;
-                            _manualDevice = mergedDevice;
-                          });
-                        },
-                      ),
+                      child: effectivePeerFp == null
+                          ? Center(
+                              child: ChatGlassContainer(
+                                enableBlur: false,
+                                borderRadius: BorderRadius.circular(20),
+                                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '正在等待局域网设备上线',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w700,
+                                        color: chatTheme.primaryText,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      '在手机或另一台设备打开 LocalSend 后，将自动出现在左侧列表',
+                                      style: TextStyle(fontSize: 12.5, color: chatTheme.secondaryText),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : ChatPage(
+                              key: ValueKey('split-chat-$effectivePeerFp'),
+                              peerFingerprint: effectivePeerFp,
+                              initialDevice: activeDevice,
+                              initialFiles: pendingFiles,
+                              embedded: true,
+                              showWallpaper: false,
+                              onMergedToPeer: (mergedDevice) {
+                                if (!mounted) return;
+                                setState(() {
+                                  _selectedPeerFp = mergedDevice.fingerprint;
+                                  _manualDevice = mergedDevice;
+                                });
+                              },
+                            ),
                     ),
                   ],
                 ),

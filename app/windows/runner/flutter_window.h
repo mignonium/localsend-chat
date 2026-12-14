@@ -44,7 +44,9 @@ class FlutterWindow : public Win32Window {
 
   ULONGLONG last_synthetic_ctrl_tick_ = 0;
   ULONGLONG last_paste_tick_ = 0;
+  ULONGLONG last_clipboard_update_tick_ = 0;
   bool swallow_next_v_keyup_ = false;
+  bool clipboard_listener_registered_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

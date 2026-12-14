@@ -341,6 +341,23 @@ class _ChatThemesPageState extends State<ChatThemesPage> with Refena {
                     unawaited(ref.redux(chatAppearanceProvider).dispatchAsync(SetBackgroundKeepAliveAction(enabled)));
                   },
                 ),
+                const Divider(height: 16),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  activeTrackColor: activePreset.accentColor(isDark),
+                  title: Text(
+                    '局域网剪贴板互通（类似苹果隔空粘贴）',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: chatTheme.primaryText),
+                  ),
+                  subtitle: Text(
+                    '电脑按 Ctrl+C 自动静默写入在线手机剪贴板；手机在任意软件选字点“传到电脑”或切回本应用时自动写入电脑剪贴板（纯局域网加密，不刷屏聊天记录）。',
+                    style: TextStyle(fontSize: 12, color: chatTheme.secondaryText, height: 1.35),
+                  ),
+                  value: appearance.clipboardSyncEnabled,
+                  onChanged: (enabled) {
+                    unawaited(ref.redux(chatAppearanceProvider).dispatchAsync(SetClipboardSyncAction(enabled)));
+                  },
+                ),
               ],
             ),
           ),
