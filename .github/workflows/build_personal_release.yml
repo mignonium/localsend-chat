@@ -158,3 +158,47 @@ jobs:
           name: LocalSend-Chat-Android-arm64-APK
           path: /tmp/LocalSend-Chat-android-arm64.apk
           if-no-files-found: error
+
+  build_ios:
+    name: Build iOS / iPadOS (.ipa unsigned)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Rust toolchain (iOS arm64)
+        working-directory: packages/localsend_isolates
+        run: |
+          rustup show
+          rustup target add aarch64-apple-ios
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: "stable"
+
+      - name: Fetch Flutter dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build Unsigned iOS / iPadOS App
+        working-directory: app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Unsigned IPA (Sideloadly / SideStore ready)
+        run: |
+          mkdir -p /tmp/ipa-stage/Payload
+          cp -R app/build/ios/iphoneos/Runner.app /tmp/ipa-stage/Payload/Runner.app
+          # Remove PlugIns (ShareExtension) so free Apple ID sideloading never fails on App Groups
+          rm -rf /tmp/ipa-stage/Payload/Runner.app/PlugIns
+          cd /tmp/ipa-stage
+          zip -r -y /tmp/LocalSend-Chat-iOS-unsigned.ipa Payload
+
+      - name: Upload iOS / iPadOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSend-Chat-iOS-iPadOS-IPA
+          path: /tmp/LocalSend-Chat-iOS-unsigned.ipa
+          if-no-files-found: error
