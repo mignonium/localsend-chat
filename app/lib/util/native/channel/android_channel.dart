@@ -102,6 +102,21 @@ Future<bool> copyImageToClipboardAndroid(String filePath) async {
   }
 }
 
+/// Invokes the native Android share sheet for ANY file format (.ppt, .pptx, .pdf, .rar, images, etc.)
+/// preserving original filenames via LocalSend's FileProvider.
+Future<bool> shareFilesAndroid(List<String> paths, {String? title}) async {
+  try {
+    return await _methodChannel.invokeMethod<bool>('shareFiles', {
+          'paths': paths,
+          'title': ?title,
+        }) ??
+        false;
+  } catch (e) {
+    _logger.warning('Could not share files natively on Android', e);
+    return false;
+  }
+}
+
 @MappableClass()
 class PickDirectoryResult with PickDirectoryResultMappable {
   final String directoryUri;

@@ -126,7 +126,7 @@ class _ChatImageBubbleState extends State<ChatImageBubble> {
                           icon: LucideIcons.share2,
                           tooltip: '分享',
                           color: Colors.white,
-                          onTap: () => shareChatMessage(widget.message),
+                          onTap: () => shareChatMessage(widget.message, context: context),
                         ),
                       ],
                     ),

@@ -13,6 +13,7 @@ import 'package:localsend_app/provider/chat/clipboard_sync_provider.dart';
 import 'package:localsend_app/provider/chat/offline_queue_provider.dart';
 import 'package:localsend_app/provider/persistence_provider.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
+import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/link_preview_fetcher.dart';
 import 'package:localsend_app/util/windows_system_proxy.dart';
 import 'package:localsend_isolates/isolate.dart';
@@ -472,5 +473,20 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
     // Empty or oversized (>12KB) text should not produce a sync envelope.
     expect(encodeClipboardSyncPayload(originFingerprint: 'pc', text: '   '), isNull);
     expect(encodeClipboardSyncPayload(originFingerprint: 'pc', text: 'a' * (maxClipboardSyncBytes + 100)), isNull);
+  });
+
+  test('resolveChatFileMimeType and resolveShareOriginRect handle universal file types and iPad popover', () {
+    expect(resolveChatFileMimeType('重点基础题.ppt'), 'application/vnd.ms-powerpoint');
+    expect(
+      resolveChatFileMimeType('/tmp/deck.PPTX'),
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    );
+    expect(resolveChatFileMimeType('简历.pdf'), 'application/pdf');
+    expect(resolveChatFileMimeType('资料.rar'), 'application/vnd.rar');
+    expect(resolveChatFileMimeType('photo.png'), 'image/png');
+    expect(resolveChatFileMimeType('unknown.xyz'), 'application/octet-stream');
+
+    final rect = resolveShareOriginRect(null, null);
+    expect(rect.isEmpty, isFalse);
   });
 }

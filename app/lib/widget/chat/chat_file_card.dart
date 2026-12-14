@@ -211,7 +211,7 @@ class _ChatFileCardState extends State<ChatFileCard> {
                           label: '分享',
                           color: chatTheme.primaryText,
                           onTap: () async {
-                            await shareChatMessage(widget.message);
+                            await shareChatMessage(widget.message, context: context);
                           },
                         ),
                       ),

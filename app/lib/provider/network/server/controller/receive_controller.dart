@@ -124,11 +124,12 @@ class ReceiveController {
           endTime: null,
           destinationDirectory: destinationDir,
           cacheDirectory: cacheDir,
-          // On Android, save photos/videos directly to destinationDirectory (Download) + scanFileAndroid()
-          // so they appear in BOTH the OS Gallery and the chat timeline with a real local path
-          // (Gal.putImage deletes its temp file and emits path == null, which would drop the chat message).
+          // On Android & iOS/iPadOS, save photos/videos directly to destinationDirectory
+          // (Download on Android + MediaScanner, Documents on iOS/iPadOS visible in Files app)
+          // so they render as full-resolution image bubbles in the chat timeline with a real local path
+          // (Gal.putImage deletes its temp file and emits path == null, turning images into fallback text).
           saveToGallery: checkPlatformWithGallery() &&
-              !checkPlatform([TargetPlatform.android]) &&
+              !checkPlatform([TargetPlatform.android, TargetPlatform.iOS]) &&
               settings.saveToGallery &&
               files.values.every((f) => !f.fileName.contains('/')),
           createdDirectories: {},

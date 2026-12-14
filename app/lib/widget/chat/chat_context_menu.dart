@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
@@ -7,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 enum ChatContextMenuAction {
   copyImage,
   copy,
+  selectText,
   share,
   openFolder,
   togglePin,
@@ -31,6 +33,7 @@ Future<ChatContextMenuAction?> showChatFrostedContextMenu({
   final isImageMessage =
       (message.type == ChatMessageType.image || message.type == ChatMessageType.imageGroup) && fileExists;
   final canShare = !message.isFileBased || fileExists;
+  final hasSelectableText = !message.isFileBased && message.textContent.trim().isNotEmpty;
 
   final items = <_MenuItemSpec>[
     if (isImageMessage)
@@ -43,9 +46,16 @@ Future<ChatContextMenuAction?> showChatFrostedContextMenu({
     _MenuItemSpec(
       action: ChatContextMenuAction.copy,
       icon: LucideIcons.copy,
-      label: message.isFileBased ? '复制路径' : '复制',
+      label: message.isFileBased ? '复制路径' : '复制全文',
       color: chatTheme.primaryText,
     ),
+    if (hasSelectableText)
+      _MenuItemSpec(
+        action: ChatContextMenuAction.selectText,
+        icon: LucideIcons.textCursorInput,
+        label: '部分选中',
+        color: chatTheme.primaryText,
+      ),
     if (canShare)
       _MenuItemSpec(
         action: ChatContextMenuAction.share,
@@ -231,6 +241,202 @@ class _FrostedMenuRowState extends State<_FrostedMenuRow> {
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                     color: widget.item.color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens a QQ-style full-text selection sheet with the entire message text
+/// **pre-selected by default**, allowing users to either copy all with one tap
+/// or drag the selection handles to pick an exact substring.
+Future<void> showFullTextSelectionSheet(BuildContext context, String text) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _FullTextSelectionSheet(text: text),
+  );
+}
+
+class _FullTextSelectionSheet extends StatefulWidget {
+  final String text;
+
+  const _FullTextSelectionSheet({required this.text});
+
+  @override
+  State<_FullTextSelectionSheet> createState() => _FullTextSelectionSheetState();
+}
+
+class _FullTextSelectionSheetState extends State<_FullTextSelectionSheet> {
+  late final TextEditingController _controller;
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.text);
+    _focusNode = FocusNode();
+    // Pre-select the entire text right after the sheet mounts (QQ-style default select-all).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _focusNode.requestFocus();
+      _selectAll();
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _selectAll() {
+    _controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _controller.text.length,
+    );
+  }
+
+  Future<void> _copySelection() async {
+    final sel = _controller.selection;
+    final hasRange = sel.isValid && !sel.isCollapsed && sel.start >= 0 && sel.end <= _controller.text.length;
+    final selectedText = hasRange ? _controller.text.substring(sel.start, sel.end) : _controller.text;
+    final isAll = selectedText.length == _controller.text.length;
+    await Clipboard.setData(ClipboardData(text: selectedText));
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xE622262E),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text(
+            isAll ? '已复制全文' : '已复制所选内容',
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+          ),
+          duration: const Duration(milliseconds: 1600),
+        ),
+      );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chatTheme = ChatThemeData.of(context);
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final maxHeight = MediaQuery.sizeOf(context).height * 0.62;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12, 0, 12, bottomInset + 12),
+      child: ChatGlassContainer(
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: chatTheme.floatingBarShadow,
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    color: chatTheme.secondaryText.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  Text(
+                    '选择文字',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: chatTheme.primaryText,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '默认全选 · 可拖动两端微调',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: chatTheme.secondaryText,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: _selectAll,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      '全选',
+                      style: TextStyle(fontSize: 13, color: chatTheme.accentBlue, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  FilledButton(
+                    onPressed: _copySelection,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: chatTheme.accentBlue,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: const Text('复制', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Divider(
+                height: 1,
+                thickness: ChatThemeData.hairlineBorderWidth,
+                color: chatTheme.dividerColor,
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Theme(
+                    data: Theme.of(context).copyWith(
+                      textSelectionTheme: TextSelectionThemeData(
+                        selectionColor: chatTheme.accentBlue.withValues(alpha: 0.32),
+                        selectionHandleColor: chatTheme.accentBlue,
+                      ),
+                    ),
+                    child: TextField(
+                      controller: _controller,
+                      focusNode: _focusNode,
+                      readOnly: true,
+                      showCursor: false,
+                      maxLines: null,
+                      enableInteractiveSelection: true,
+                      decoration: const InputDecoration(
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(vertical: 4),
+                      ),
+                      style: TextStyle(
+                        fontSize: 16,
+                        height: 1.5,
+                        color: chatTheme.primaryText,
+                      ),
+                    ),
                   ),
                 ),
               ),

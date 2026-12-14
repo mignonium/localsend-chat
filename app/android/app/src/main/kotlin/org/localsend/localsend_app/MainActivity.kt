@@ -220,6 +220,16 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "shareFiles" -> {
+                    val paths = call.argument<List<String>>("paths") ?: emptyList()
+                    val title = call.argument<String>("title")
+                    if (paths.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        result.success(shareFilesNative(paths, title))
+                    }
+                }
+
                 "shareIntentReady" -> {
                     onShareIntentReady()
                     result.success(null)
@@ -644,6 +654,121 @@ class MainActivity : FlutterActivity() {
             }
             val clip = ClipData.newUri(contentResolver, "Image", clipUri)
             clipboard.setPrimaryClip(clip)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun resolveMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "rar" -> "application/vnd.rar"
+            "7z" -> "application/x-7z-compressed"
+            "apk" -> "application/vnd.android.package-archive"
+            "txt", "md", "log" -> "text/plain"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "mp4" -> "video/mp4"
+            "mp3" -> "audio/mpeg"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+        }
+    }
+
+    /// Opens the native Android system share sheet (HyperOS/MIUI/AOSP) for ANY file type
+    /// (including .ppt, .pptx, .pdf, .rar, .zip, .docx, images, videos, and content:// URIs).
+    /// Uses our dedicated zero-copy FileProvider first so even multi-GB files share instantaneously.
+    private fun shareFilesNative(rawPaths: List<String>, chooserTitle: String?): Boolean {
+        return try {
+            val uris = ArrayList<Uri>()
+            val mimeTypes = mutableSetOf<String>()
+            val authority = "${packageName}.chat_share_provider"
+
+            for (rawPath in rawPaths) {
+                if (rawPath.startsWith("content://")) {
+                    val uri = Uri.parse(rawPath)
+                    uris.add(uri)
+                    val detected = contentResolver.getType(uri)
+                        ?: chooserTitle?.let { resolveMimeType(it) }
+                        ?: "*/*"
+                    mimeTypes.add(detected)
+                } else {
+                    val srcFile = File(rawPath)
+                    if (!srcFile.exists() || !srcFile.isFile) continue
+                    val contentUri = try {
+                        FileProvider.getUriForFile(this, authority, srcFile)
+                    } catch (_: Exception) {
+                        val shareCacheDir = File(cacheDir, "share_plus")
+                        if (!shareCacheDir.exists()) {
+                            shareCacheDir.mkdirs()
+                        }
+                        val safeName = srcFile.name.replace(Regex("[/\\\\]"), "_")
+                        val cachedFile = File(shareCacheDir, safeName)
+                        if (srcFile.canonicalPath != cachedFile.canonicalPath) {
+                            srcFile.copyTo(cachedFile, overwrite = true)
+                        }
+                        FileProvider.getUriForFile(this, authority, cachedFile)
+                    }
+                    uris.add(contentUri)
+                    mimeTypes.add(resolveMimeType(srcFile.name))
+                }
+            }
+
+            if (uris.isEmpty()) {
+                return false
+            }
+
+            val resolvedType = when {
+                mimeTypes.size == 1 -> mimeTypes.first()
+                mimeTypes.all { it.startsWith("image/") } -> "image/*"
+                mimeTypes.all { it.startsWith("video/") } -> "video/*"
+                else -> "*/*"
+            }
+
+            val intent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = resolvedType
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    clipData = ClipData.newUri(contentResolver, chooserTitle ?: "File", uris[0])
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = resolvedType
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    val firstClip = ClipData.newUri(contentResolver, chooserTitle ?: "Files", uris[0])
+                    for (i in 1 until uris.size) {
+                        firstClip.addItem(ClipData.Item(uris[i]))
+                    }
+                    clipData = firstClip
+                }
+            }
+
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val chooser = Intent.createChooser(intent, chooserTitle ?: "分享文件").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            @Suppress("DEPRECATION")
+            val resolvedActivities = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            for (info in resolvedActivities) {
+                val targetPackage = info.activityInfo.packageName
+                for (uri in uris) {
+                    try {
+                        grantUriPermission(targetPackage, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            startActivity(chooser)
             true
         } catch (e: Exception) {
             false

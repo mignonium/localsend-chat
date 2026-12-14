@@ -5,6 +5,7 @@ import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/widget/chat/chat_context_menu.dart';
 import 'package:localsend_app/widget/chat/chat_file_card.dart';
 import 'package:localsend_app/widget/chat/chat_image_bubble.dart';
@@ -15,7 +16,7 @@ import 'package:path/path.dart' as p;
 /// Renders one chat message row with Telegram gradient bubbles, inline timestamp + checkmarks,
 /// centered frosted date capsule pill, context menu (copy image / native share / pin / favorite),
 /// and 200ms easeOutQuart entrance animation.
-class ChatMessageItem extends StatelessWidget {
+class ChatMessageItem extends StatefulWidget {
   final ChatMessage message;
   final bool showTimestamp;
   final bool groupedWithPrevious;
@@ -44,24 +45,32 @@ class ChatMessageItem extends StatelessWidget {
   });
 
   @override
+  State<ChatMessageItem> createState() => _ChatMessageItemState();
+}
+
+class _ChatMessageItemState extends State<ChatMessageItem> {
+  bool _menuOpen = false;
+
+  @override
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
+    final message = widget.message;
     final isSent = message.isSent;
     final bubbleRadius = ChatThemeData.bubbleBorderRadius(
       isSent: isSent,
-      groupedWithPrevious: groupedWithPrevious,
-      groupedWithNext: groupedWithNext,
+      groupedWithPrevious: widget.groupedWithPrevious,
+      groupedWithNext: widget.groupedWithNext,
     );
 
-    final topSpacing = showTimestamp
+    final topSpacing = widget.showTimestamp
         ? 14.0
-        : (groupedWithPrevious ? ChatThemeData.consecutiveMessageGap : ChatThemeData.groupMessageGap);
+        : (widget.groupedWithPrevious ? ChatThemeData.consecutiveMessageGap : ChatThemeData.groupMessageGap);
 
     final contentWidget = switch (message.type) {
       ChatMessageType.text => _TextBubble(
         message: message,
         bubbleRadius: bubbleRadius,
-        sentGradient: sentBubbleGradient,
+        sentGradient: widget.sentBubbleGradient,
       ),
       ChatMessageType.link => ChatLinkCard(
         message: message,
@@ -72,8 +81,8 @@ class ChatMessageItem extends StatelessWidget {
       ),
       ChatMessageType.file => ChatFileCard(
         message: message,
-        onRetry: onRetry,
-        onRemove: onDelete,
+        onRetry: widget.onRetry,
+        onRemove: widget.onDelete,
       ),
     };
 
@@ -85,13 +94,15 @@ class ChatMessageItem extends StatelessWidget {
             message.status == ChatMessageStatus.sending ||
             message.status == ChatMessageStatus.failed);
 
+    final showBubbleHighlight = widget.isHighlighted || _menuOpen;
+
     Widget row = Padding(
       padding: EdgeInsets.only(top: topSpacing, left: 14, right: 14),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (showTimestamp)
+          if (widget.showTimestamp)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Center(
@@ -117,11 +128,13 @@ class ChatMessageItem extends StatelessWidget {
           Align(
             alignment: isSent ? Alignment.centerRight : Alignment.centerLeft,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 240),
+              duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
-              padding: isHighlighted ? const EdgeInsets.all(4) : EdgeInsets.zero,
+              padding: showBubbleHighlight ? const EdgeInsets.all(4) : EdgeInsets.zero,
               decoration: BoxDecoration(
-                color: isHighlighted ? chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.28 : 0.18) : Colors.transparent,
+                color: showBubbleHighlight
+                    ? chatTheme.accentBlue.withValues(alpha: chatTheme.isDark ? 0.30 : 0.20)
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(20),
               ),
               child: Column(
@@ -129,7 +142,7 @@ class ChatMessageItem extends StatelessWidget {
                 crossAxisAlignment: isSent ? CrossAxisAlignment.end : CrossAxisAlignment.start,
                 children: [
                   GestureDetector(
-                    onLongPressStart: (details) => _showContextMenu(context, details.globalPosition),
+                    onLongPressStart: (details) => _showContextMenu(context, details.globalPosition, haptic: true),
                     onSecondaryTapDown: (details) => _showContextMenu(context, details.globalPosition),
                     child: contentWidget,
                   ),
@@ -139,7 +152,7 @@ class ChatMessageItem extends StatelessWidget {
                       child: _MessageMetaRow(
                         message: message,
                         showStatus: showExternalStatus,
-                        onRetry: onRetry,
+                        onRetry: widget.onRetry,
                       ),
                     ),
                 ],
@@ -150,7 +163,7 @@ class ChatMessageItem extends StatelessWidget {
       ),
     );
 
-    if (animateEntrance) {
+    if (widget.animateEntrance) {
       row = row
           .animate()
           .fadeIn(
@@ -168,39 +181,45 @@ class ChatMessageItem extends StatelessWidget {
     return row;
   }
 
-  Future<void> _showContextMenu(BuildContext context, Offset globalPosition) async {
+  Future<void> _showContextMenu(BuildContext context, Offset globalPosition, {bool haptic = false}) async {
+    if (haptic && !checkPlatformIsDesktop()) {
+      await HapticFeedback.mediumImpact();
+    }
+    if (!context.mounted) return;
+    setState(() => _menuOpen = true);
     final selected = await showChatFrostedContextMenu(
       context: context,
       globalPosition: globalPosition,
-      message: message,
-      canResend: onRetry != null,
+      message: widget.message,
+      canResend: widget.onRetry != null,
     );
+    if (mounted) {
+      setState(() => _menuOpen = false);
+    }
 
-    if (selected == null) return;
+    if (selected == null || !context.mounted) return;
+    final message = widget.message;
     final primaryPath = message.primaryPath;
     switch (selected) {
       case ChatContextMenuAction.copyImage:
         if (primaryPath != null) {
           final ok = await copyChatImageToClipboard(primaryPath);
           if (context.mounted) {
-            ScaffoldMessenger.of(context)
-              ..hideCurrentSnackBar()
-              ..showSnackBar(
-                SnackBar(
-                  behavior: SnackBarBehavior.floating,
-                  backgroundColor: const Color(0xE622262E),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  content: Text(ok ? '已复制图片到剪贴板' : '复制图片失败', style: const TextStyle(color: Colors.white, fontSize: 13)),
-                  duration: const Duration(milliseconds: 1600),
-                ),
-              );
+            _showToast(context, ok ? '已复制图片到剪贴板' : '复制图片失败');
           }
         }
       case ChatContextMenuAction.copy:
         final copyText = message.isFileBased ? message.content.join('\n') : message.textContent;
         await Clipboard.setData(ClipboardData(text: copyText));
+        if (context.mounted) {
+          _showToast(context, message.isFileBased ? '已复制文件路径' : '已复制全文');
+        }
+      case ChatContextMenuAction.selectText:
+        if (!message.isFileBased && message.textContent.isNotEmpty) {
+          await showFullTextSelectionSheet(context, message.textContent);
+        }
       case ChatContextMenuAction.share:
-        await shareChatMessage(message);
+        await shareChatMessage(message, context: context);
       case ChatContextMenuAction.openFolder:
         if (primaryPath != null) {
           if (primaryPath.startsWith('content://')) {
@@ -210,14 +229,28 @@ class ChatMessageItem extends StatelessWidget {
           }
         }
       case ChatContextMenuAction.togglePin:
-        onTogglePin();
+        widget.onTogglePin();
       case ChatContextMenuAction.toggleFavorite:
-        onToggleFavorite();
+        widget.onToggleFavorite();
       case ChatContextMenuAction.resend:
-        onRetry?.call();
+        widget.onRetry?.call();
       case ChatContextMenuAction.delete:
-        onDelete();
+        widget.onDelete();
     }
+  }
+
+  void _showToast(BuildContext context, String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xE622262E),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text(text, style: const TextStyle(color: Colors.white, fontSize: 13)),
+          duration: const Duration(milliseconds: 1600),
+        ),
+      );
   }
 }
 
@@ -292,14 +325,26 @@ class _TextBubble extends StatelessWidget {
           Align(
             alignment: Alignment.centerLeft,
             widthFactor: 1.0,
-            child: SelectableText(
-              message.textContent,
-              style: TextStyle(
-                fontSize: 15,
-                height: 1.36,
-                color: isSent ? Colors.white : chatTheme.receivedBubbleText,
-              ),
-            ),
+            child: checkPlatformIsDesktop()
+                ? SelectableText(
+                    message.textContent,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.36,
+                      color: isSent ? Colors.white : chatTheme.receivedBubbleText,
+                    ),
+                  )
+                // On mobile/tablet (Android & iPadOS), render plain Text so long-pressing anywhere on the
+                // bubble highlights the entire message and opens our QQ-style frosted action menu
+                // (with "复制全文" and "部分选中" pre-selected all) instead of single-word system selection.
+                : Text(
+                    message.textContent,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.36,
+                      color: isSent ? Colors.white : chatTheme.receivedBubbleText,
+                    ),
+                  ),
           ),
           const SizedBox(height: 2),
           Row(

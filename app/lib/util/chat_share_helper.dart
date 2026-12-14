@@ -20,25 +20,120 @@ import 'package:share_plus/share_plus.dart';
 
 final _logger = Logger('ChatShareHelper');
 
-/// Invokes the real native OS share sheet (Android HyperOS/System share panel, iOS UIActivityViewController,
-/// Windows Share / macOS NSSharingService) via `share_plus` so the user can directly forward
-/// files, images, links, or text to WeChat, QQ, Telegram, Notes, AirDrop, etc.
+/// Resolves a reliable MIME type for common document/archive/media formats
+/// so iOS/Android share sheets (e.g. `.ppt`, `.pptx`, `.rar`, `.pdf`) recognize them accurately.
+String resolveChatFileMimeType(String path) {
+  final dot = path.lastIndexOf('.');
+  final ext = dot == -1 ? '' : path.substring(dot + 1).toLowerCase();
+  return switch (ext) {
+    'ppt' => 'application/vnd.ms-powerpoint',
+    'pptx' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'doc' => 'application/msword',
+    'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xls' => 'application/vnd.ms-excel',
+    'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'pdf' => 'application/pdf',
+    'zip' => 'application/zip',
+    'rar' => 'application/vnd.rar',
+    '7z' => 'application/x-7z-compressed',
+    'txt' || 'md' || 'log' => 'text/plain',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'heic' => 'image/heic',
+    'mp4' => 'video/mp4',
+    'mov' => 'video/quicktime',
+    'mp3' => 'audio/mpeg',
+    _ => 'application/octet-stream',
+  };
+}
+
+/// Computes a non-zero popover anchor [Rect] required by iPadOS `UIActivityViewController`.
+Rect resolveShareOriginRect(BuildContext? context, Rect? explicitOrigin) {
+  if (explicitOrigin != null && !explicitOrigin.isEmpty) {
+    return explicitOrigin;
+  }
+  if (context != null && context.mounted) {
+    final renderObject = context.findRenderObject();
+    if (renderObject is RenderBox && renderObject.hasSize && !renderObject.size.isEmpty) {
+      final offset = renderObject.localToGlobal(Offset.zero);
+      return offset & renderObject.size;
+    }
+    final screen = MediaQuery.maybeSizeOf(context);
+    if (screen != null && !screen.isEmpty) {
+      return Rect.fromLTWH(screen.width / 2 - 1, screen.height / 2 - 1, 2, 2);
+    }
+  }
+  return const Rect.fromLTWH(200, 200, 2, 2);
+}
+
+void _showShareFeedbackSnackBar(ScaffoldMessengerState? messenger, String text) {
+  if (messenger == null || !messenger.mounted) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xE622262E),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        content: Text(text, style: const TextStyle(color: Colors.white, fontSize: 13)),
+        duration: const Duration(milliseconds: 2200),
+      ),
+    );
+}
+
+/// Invokes universal native sharing across **ALL platforms and ALL file formats**
+/// (`.ppt`, `.pptx`, `.pdf`, `.rar`, `.docx`, images, videos, links, text):
+/// - **Android**: Native `MainActivity.shareFilesNative` via LocalSend's FileProvider (preserves filenames + exact MIME).
+/// - **iPad / iOS**: `share_plus` with guaranteed non-null `sharePositionOrigin` popover anchor + explicit MIME.
+/// - **Windows / Linux**: Copies actual file objects (`CF_HDROP`) to system clipboard so users can immediately
+///   `Ctrl+V` into WeChat, QQ, Browser, Email, or Explorer (since `share_plus` does not support Win32 file sharing).
 Future<bool> shareChatMessage(
   ChatMessage message, {
+  BuildContext? context,
   Rect? sharePositionOrigin,
 }) async {
+  // Capture ScaffoldMessenger and iPad popover rect synchronously before any async gap.
+  final messenger = (context != null && context.mounted) ? ScaffoldMessenger.maybeOf(context) : null;
+  final origin = resolveShareOriginRect(context, sharePositionOrigin);
   try {
     if (message.isFileBased) {
       final existingPaths = findExistingFilePaths(message);
       if (existingPaths.isEmpty) {
+        _showShareFeedbackSnackBar(messenger, '本地原文件不存在或已被移动');
         return false;
       }
-      final xFiles = existingPaths.map(XFile.new).toList(growable: false);
+
+      if (checkPlatform([TargetPlatform.android])) {
+        final ok = await android_channel.shareFilesAndroid(existingPaths, title: message.fileName);
+        if (ok) return true;
+      }
+
+      if (Platform.isWindows || Platform.isLinux) {
+        await Pasteboard.writeFiles(existingPaths);
+        final displayName = message.fileName ?? existingPaths.first.split(Platform.pathSeparator).last;
+        _showShareFeedbackSnackBar(
+          messenger,
+          '已复制文件「$displayName」，可直接 Ctrl+V 粘贴到微信/QQ/浏览器，或直接拖出',
+        );
+        return true;
+      }
+
+      final xFiles = existingPaths
+          .map(
+            (path) => XFile(
+              path,
+              name: message.fileName ?? path.split(Platform.pathSeparator).last,
+              mimeType: resolveChatFileMimeType(path),
+            ),
+          )
+          .toList(growable: false);
       await SharePlus.instance.share(
         ShareParams(
           files: xFiles,
           subject: message.fileName,
-          sharePositionOrigin: sharePositionOrigin,
+          sharePositionOrigin: origin,
         ),
       );
       return true;
@@ -48,15 +143,21 @@ Future<bool> shareChatMessage(
     if (text.isEmpty) {
       return false;
     }
+    if (Platform.isWindows || Platform.isLinux) {
+      await Clipboard.setData(ClipboardData(text: text));
+      _showShareFeedbackSnackBar(messenger, '已复制文字到剪贴板，可直接 Ctrl+V 分享');
+      return true;
+    }
     await SharePlus.instance.share(
       ShareParams(
         text: text,
-        sharePositionOrigin: sharePositionOrigin,
+        sharePositionOrigin: origin,
       ),
     );
     return true;
   } catch (e) {
     _logger.warning('Native share failed for message ${message.id}', e);
+    _showShareFeedbackSnackBar(messenger, '分享失败，请重试');
     return false;
   }
 }

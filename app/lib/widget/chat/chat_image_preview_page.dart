@@ -77,7 +77,7 @@ class _ChatImagePreviewPageState extends State<ChatImagePreviewPage> {
       timestamp: DateTime.now().toUtc(),
       status: ChatMessageStatus.success,
     );
-    final ok = await shareChatMessage(msg);
+    final ok = await shareChatMessage(msg, context: context);
     if (!ok && mounted) {
       _showToast('无法调起系统分享');
     }
