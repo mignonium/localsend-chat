@@ -69,8 +69,8 @@ Future<DeviceInfoResult> getDeviceInfo() async {
 }
 
 Future<String?> getDeviceName() async {
-  if (defaultTargetPlatform == TargetPlatform.android) {
-    try {
+  try {
+    if (defaultTargetPlatform == TargetPlatform.android) {
       final info = await DeviceInfoPlugin().androidInfo;
       final name = info.name.trim();
       if (name.isNotEmpty) {
@@ -78,18 +78,35 @@ Future<String?> getDeviceName() async {
       }
       final model = info.model.trim();
       return model.isEmpty ? null : model;
-    } catch (e, stackTrace) {
-      _logger.warning('Could not get Android device name', e, stackTrace);
+    }
+
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final info = await DeviceInfoPlugin().iosInfo;
+      final name = info.name.trim();
+      if (name.isNotEmpty) {
+        return name;
+      }
+      final model = info.localizedModel.trim();
+      return model.isEmpty ? null : model;
+    }
+
+    if (defaultTargetPlatform == TargetPlatform.macOS) {
+      final result = await Process.run('scutil', ['--get', 'ComputerName']);
+      final name = result.stdout.toString().trim();
+      if (name.isNotEmpty) {
+        return name;
+      }
+    }
+
+    final host = Platform.localHostname.trim();
+    if (host.isEmpty) {
       return null;
     }
+    return host.endsWith('.local') ? host.substring(0, host.length - 6) : host;
+  } catch (e, stackTrace) {
+    _logger.warning('Could not get device name', e, stackTrace);
+    return null;
   }
-
-  if (defaultTargetPlatform == TargetPlatform.macOS) {
-    final result = await Process.run('scutil', ['--get', 'ComputerName']);
-    return result.stdout.toString().trim();
-  }
-
-  return Platform.localHostname;
 }
 
 extension on BrowserName {
