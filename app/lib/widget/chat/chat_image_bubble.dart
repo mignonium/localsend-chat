@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
@@ -7,6 +5,7 @@ import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/widget/chat/chat_image_preview_page.dart';
+import 'package:localsend_app/widget/chat/chat_local_image.dart';
 import 'package:localsend_app/widget/chat/desktop_file_drag_source.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -243,14 +242,14 @@ class _SingleImageView extends StatelessWidget {
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
     final isDirect = isDirectLocalFilePath(path);
-    final exists = isDirect && checkLocalPathExistsSync(path);
+    final exists = checkLocalPathExistsSync(path);
 
     if (!exists) {
       return const _ExpiredImageBox(width: 220, height: 150);
     }
 
     return DesktopFileDragSource(
-      enabled: exists,
+      enabled: isDirect && exists,
       paths: [path],
       child: Container(
         constraints: const BoxConstraints(
@@ -271,12 +270,11 @@ class _SingleImageView extends StatelessWidget {
               cursor: SystemMouseCursors.click,
               child: Hero(
                 tag: ChatImagePreviewPage.heroTag(messageId, index),
-                child: Image.file(
-                  File(path),
+                child: ChatLocalImage(
+                  path: path,
                   fit: BoxFit.cover,
                   cacheWidth: 640,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, _, _) => const _ExpiredImageBox(width: 220, height: 150),
+                  errorBuilder: (_) => const _ExpiredImageBox(width: 220, height: 150),
                 ),
               ),
             ),
@@ -424,10 +422,11 @@ class _GridImageTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final chatTheme = ChatThemeData.of(context);
-    final exists = isDirectLocalFilePath(path) && checkLocalPathExistsSync(path);
+    final isDirect = isDirectLocalFilePath(path);
+    final exists = checkLocalPathExistsSync(path);
 
     return DesktopFileDragSource(
-      enabled: exists,
+      enabled: isDirect && exists,
       paths: [path],
       child: GestureDetector(
         onTap: () async => _openPreview(context, messageId, allPaths, index),
@@ -442,12 +441,11 @@ class _GridImageTile extends StatelessWidget {
                 Hero(
                   tag: ChatImagePreviewPage.heroTag(messageId, index),
                   child: exists
-                      ? Image.file(
-                          File(path),
+                      ? ChatLocalImage(
+                          path: path,
                           fit: BoxFit.cover,
                           cacheWidth: 420,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => Container(
+                          errorBuilder: (_) => Container(
                             color: chatTheme.expiredBackground,
                             alignment: Alignment.center,
                             child: Icon(LucideIcons.imageOff, size: 22, color: chatTheme.expiredForeground),

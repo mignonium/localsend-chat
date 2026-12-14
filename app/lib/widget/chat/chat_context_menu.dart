@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
+import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 enum ChatContextMenuAction {
@@ -29,7 +30,7 @@ Future<ChatContextMenuAction?> showChatFrostedContextMenu({
   final screenSize = MediaQuery.sizeOf(context);
   final primaryPath = message.primaryPath;
   final fileExists = primaryPath != null && checkLocalPathExistsSync(primaryPath);
-  final canOpenFolder = message.isFileBased && fileExists;
+  final canOpenFolder = checkPlatformIsDesktop() && message.isFileBased && fileExists && isDirectLocalFilePath(primaryPath);
   final isImageMessage =
       (message.type == ChatMessageType.image || message.type == ChatMessageType.imageGroup) && fileExists;
   final canShare = !message.isFileBased || fileExists;

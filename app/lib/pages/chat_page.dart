@@ -487,6 +487,13 @@ class _ChatPageState extends State<ChatPage> with Refena {
         }
         await _sendPickedFiles(converted);
       }
+    } on PlatformException catch (e) {
+      if (e.code == 'CANCELED') {
+        return;
+      }
+      if (mounted) {
+        _showToast('选择文件失败：${e.message ?? e.code}');
+      }
     } catch (e) {
       if (mounted) {
         _showToast('选择文件失败：$e');
@@ -497,15 +504,19 @@ class _ChatPageState extends State<ChatPage> with Refena {
   Future<void> _pickImages() async {
     try {
       if (checkPlatform([TargetPlatform.android, TargetPlatform.iOS])) {
-        if (checkPlatform([TargetPlatform.android])) {
-          await PhotoManager.requestPermissionExtend(
-            requestOption: const PermissionRequestOption(
-              androidPermission: AndroidPermission(
-                type: RequestType.image,
-                mediaLocation: true,
-              ),
+        final permissionState = await PhotoManager.requestPermissionExtend(
+          requestOption: const PermissionRequestOption(
+            androidPermission: AndroidPermission(
+              type: RequestType.image,
+              mediaLocation: true,
             ),
-          );
+          ),
+        );
+        if (!permissionState.hasAccess) {
+          if (mounted) {
+            _showToast('请先在系统设置中授予相册访问权限');
+          }
+          return;
         }
         if (!mounted) return;
         final assets = await AssetPicker.pickAssets(
@@ -914,7 +925,9 @@ class _ChatPageState extends State<ChatPage> with Refena {
     }
 
     final topInset = MediaQuery.viewPaddingOf(context).top;
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    // Use MediaQuery.paddingOf so when the mobile/iPad software keyboard opens, the bottom safe-area
+    // inset collapses cleanly to 0 instead of leaving a dead gap above the keyboard.
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
     const headerPillHeight = 56.0;
     const segmentedBarHeight = 42.0;
     final searchBarHeight = _searchExpanded ? 44.0 : 0.0;
@@ -1278,11 +1291,13 @@ class _ChatPageState extends State<ChatPage> with Refena {
                             )
                           : const SizedBox.shrink(),
                     ),
-                    // Translucent Segmented Control capsule (blur-free for crisp 120Hz scrolling)
+                    // High-opacity frosted Segmented Control capsule so scrolled message timestamps
+                    // never bleed through tab labels while keeping zero GPU blur overhead at 120Hz.
                     Padding(
                       padding: const EdgeInsets.only(top: 7),
                       child: ChatGlassContainer(
                         enableBlur: false,
+                        colorOverride: isDark ? const Color(0xEB181B22) : const Color(0xF2FFFFFF),
                         borderRadius: BorderRadius.circular(13),
                         padding: const EdgeInsets.all(2),
                         child: ChatSegmentedControl(

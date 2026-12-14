@@ -1,13 +1,13 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:localsend_app/config/chat_theme.dart';
 import 'package:localsend_app/model/chat/chat_message.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/chat_share_helper.dart';
+import 'package:localsend_app/util/native/channel/ios_channel.dart' as ios_channel;
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/widget/chat/chat_local_image.dart';
 import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path/path.dart' as p;
@@ -83,6 +83,12 @@ class _ChatImagePreviewPageState extends State<ChatImagePreviewPage> {
     }
   }
 
+  Future<void> _saveCurrentImageToPhotos(String path) async {
+    final ok = await ios_channel.saveImageToPhotosIos(path);
+    if (!mounted) return;
+    _showToast(ok ? '已保存到系统相册' : '保存相册失败，请检查相册权限');
+  }
+
   void _showToast(String text) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -105,6 +111,7 @@ class _ChatImagePreviewPageState extends State<ChatImagePreviewPage> {
     final bottomPadding = MediaQuery.viewPaddingOf(context).bottom;
     final fileExists = checkLocalPathExistsSync(currentPath);
     final canRevealInFolder = checkPlatformIsDesktop() && isDirectLocalFilePath(currentPath) && fileExists;
+    final canSaveToIosPhotos = checkPlatform([TargetPlatform.iOS]) && isDirectLocalFilePath(currentPath) && fileExists;
 
     return CallbackShortcuts(
       bindings: {
@@ -138,7 +145,7 @@ class _ChatImagePreviewPageState extends State<ChatImagePreviewPage> {
                   }),
                   itemBuilder: (context, index) {
                     final path = widget.imagePaths[index];
-                    final exists = isDirectLocalFilePath(path) && checkLocalPathExistsSync(path);
+                    final exists = checkLocalPathExistsSync(path);
                     return Center(
                       child: Hero(
                         tag: ChatImagePreviewPage.heroTag(widget.messageId, index),
@@ -146,10 +153,10 @@ class _ChatImagePreviewPageState extends State<ChatImagePreviewPage> {
                             ? InteractiveViewer(
                                 minScale: 0.8,
                                 maxScale: 4.5,
-                                child: Image.file(
-                                  File(path),
+                                child: ChatLocalImage(
+                                  path: path,
                                   fit: BoxFit.contain,
-                                  errorBuilder: (_, _, _) => const _MissingFullscreenImage(),
+                                  errorBuilder: (_) => const _MissingFullscreenImage(),
                                 ),
                               )
                             : const _MissingFullscreenImage(),
@@ -247,6 +254,14 @@ class _ChatImagePreviewPageState extends State<ChatImagePreviewPage> {
                                 label: '分享',
                                 onTap: () => _shareCurrentImage(currentPath),
                               ),
+                              if (canSaveToIosPhotos) ...[
+                                const SizedBox(width: 4),
+                                _PreviewPillAction(
+                                  icon: LucideIcons.download,
+                                  label: '存相册',
+                                  onTap: () => _saveCurrentImageToPhotos(currentPath),
+                                ),
+                              ],
                               if (canRevealInFolder) ...[
                                 const SizedBox(width: 4),
                                 _PreviewPillAction(

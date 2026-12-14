@@ -7,12 +7,15 @@ import 'package:localsend_app/util/image_converter.dart';
 import 'package:localsend_app/util/native/cross_file_converters.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_isolates/model/file_type.dart';
+import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:logging/logging.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uri_content/uri_content.dart';
 
 final _logger = Logger('ChatClipboardHelper');
+final _uriContent = UriContent();
 
 /// Normalized snapshot of the current system clipboard contents.
 class ChatClipboardPayload {
@@ -88,7 +91,9 @@ Future<ChatClipboardPayload> readSystemClipboard({
     if (checkPlatformIsDesktop() || checkPlatform([TargetPlatform.iOS, TargetPlatform.android])) {
       try {
         final rawFiles = await Pasteboard.files();
-        final validFiles = rawFiles.where((path) => path.isNotEmpty && File(path).existsSync()).toList();
+        final validFiles = rawFiles
+            .where((path) => path.isNotEmpty && (path.startsWith('content://') || File(path).existsSync()))
+            .toList();
         if (validFiles.isNotEmpty) {
           return ChatClipboardPayload(filePaths: List<String>.unmodifiable(validFiles));
         }
@@ -145,6 +150,25 @@ Future<List<CrossFile>> buildCrossFilesFromClipboardPayload(
   if (payload.hasFiles) {
     final result = <CrossFile>[];
     for (final path in payload.filePaths) {
+      if (path.startsWith('content://')) {
+        final uri = Uri.parse(path);
+        final name = Uri.decodeComponent(uri.pathSegments.isNotEmpty ? uri.pathSegments.last : 'clipboard_file').fileName;
+        final size = await _uriContent.getContentLength(uri) ?? 0;
+        result.add(
+          CrossFile(
+            name: name.isEmpty ? 'clipboard_file' : name,
+            fileType: name.guessFileType(),
+            size: size,
+            thumbnail: null,
+            asset: null,
+            path: path,
+            bytes: null,
+            lastModified: null,
+            lastAccessed: null,
+          ),
+        );
+        continue;
+      }
       final file = File(path);
       if (file.existsSync()) {
         result.add(await CrossFileConverters.convertFile(file));

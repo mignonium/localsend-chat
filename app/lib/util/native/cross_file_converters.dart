@@ -14,7 +14,10 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 /// Utility functions to convert third party models to common [CrossFile] model.
 class CrossFileConverters {
   static Future<CrossFile> convertAssetEntity(AssetEntity asset) async {
-    final file = (await asset.originFile)!;
+    final file = await asset.originFile ?? await asset.file;
+    if (file == null) {
+      throw StateError('无法读取所选相册文件（可能位于 iCloud，请先在相册中下载原图）');
+    }
     final metadata = await readFileMetadata(path: file.path);
     return CrossFile(
       name: await asset.titleAsync,

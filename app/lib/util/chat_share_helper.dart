@@ -11,6 +11,7 @@ import 'package:localsend_app/provider/chat/chat_provider.dart';
 import 'package:localsend_app/provider/favorites_provider.dart';
 import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/native/channel/android_channel.dart' as android_channel;
+import 'package:localsend_app/util/native/channel/ios_channel.dart' as ios_channel;
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_isolates/model/device.dart';
 import 'package:logging/logging.dart';
@@ -176,6 +177,10 @@ Future<bool> copyChatImageToClipboard(String filePath) async {
 
     if (!File(filePath).existsSync()) {
       return false;
+    }
+
+    if (checkPlatform([TargetPlatform.iOS])) {
+      return await ios_channel.copyImageToClipboardIos(filePath);
     }
 
     if (Platform.isWindows) {

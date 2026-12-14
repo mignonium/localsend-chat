@@ -16,9 +16,28 @@ import Flutter
         binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     channel.setMethodCallHandler { (call: FlutterMethodCall, result: @escaping FlutterResult) in
-        if call.method == "isReduceMotionEnabled" {
+        switch call.method {
+        case "isReduceMotionEnabled":
           result(UIAccessibility.isReduceMotionEnabled)
-        } else {
+        case "copyImageToClipboard":
+          guard let args = call.arguments as? [String: Any],
+                let path = args["path"] as? String,
+                let image = UIImage(contentsOfFile: path) else {
+            result(false)
+            return
+          }
+          UIPasteboard.general.image = image
+          result(true)
+        case "saveImageToPhotos":
+          guard let args = call.arguments as? [String: Any],
+                let path = args["path"] as? String,
+                let image = UIImage(contentsOfFile: path) else {
+            result(false)
+            return
+          }
+          UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+          result(true)
+        default:
           result(FlutterMethodNotImplemented)
         }
     }

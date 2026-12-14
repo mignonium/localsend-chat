@@ -269,6 +269,7 @@ class _ChatFileCardState extends State<ChatFileCard> {
       fileName.guessFileType(),
       filePath,
       onDeleteTap: widget.onRemove,
+      onFallbackShare: () => shareChatMessage(widget.message, context: context),
     );
   }
 
