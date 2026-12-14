@@ -1654,10 +1654,20 @@ class _ChatPageState extends State<ChatPage> with Refena {
     }
 
     return DropTarget(
-      onDragEntered: (_) => setState(() => _isDraggingFiles = true),
-      onDragExited: (_) => setState(() => _isDraggingFiles = false),
+      onDragEntered: (_) {
+        if (WindowsPasteChannel.instance.isDraggingOut) return;
+        setState(() => _isDraggingFiles = true);
+      },
+      onDragExited: (_) {
+        if (_isDraggingFiles) {
+          setState(() => _isDraggingFiles = false);
+        }
+      },
       onDragDone: (details) async {
-        setState(() => _isDraggingFiles = false);
+        if (_isDraggingFiles) {
+          setState(() => _isDraggingFiles = false);
+        }
+        if (WindowsPasteChannel.instance.isDraggingOut) return;
         await _handleDroppedItems(details.files);
       },
       child: scaffold,

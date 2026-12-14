@@ -7,6 +7,7 @@ import 'package:localsend_app/util/chat_file_helper.dart';
 import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
 import 'package:localsend_app/widget/chat/chat_image_preview_page.dart';
+import 'package:localsend_app/widget/chat/desktop_file_drag_source.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// Telegram-style borderless image / multi-image collage bubble with:
@@ -248,31 +249,35 @@ class _SingleImageView extends StatelessWidget {
       return const _ExpiredImageBox(width: 220, height: 150);
     }
 
-    return Container(
-      constraints: const BoxConstraints(
-        maxWidth: 264,
-        maxHeight: 330,
-        minWidth: 118,
-        minHeight: 96,
-      ),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(ChatThemeData.mediaRadius),
-        boxShadow: chatTheme.mediaShadow,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(ChatThemeData.mediaRadius),
-        child: GestureDetector(
-          onTap: () async => _openPreview(context, messageId, allPaths, index),
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: Hero(
-              tag: ChatImagePreviewPage.heroTag(messageId, index),
-              child: Image.file(
-                File(path),
-                fit: BoxFit.cover,
-                cacheWidth: 640,
-                gaplessPlayback: true,
-                errorBuilder: (_, _, _) => const _ExpiredImageBox(width: 220, height: 150),
+    return DesktopFileDragSource(
+      enabled: exists,
+      paths: [path],
+      child: Container(
+        constraints: const BoxConstraints(
+          maxWidth: 264,
+          maxHeight: 330,
+          minWidth: 118,
+          minHeight: 96,
+        ),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(ChatThemeData.mediaRadius),
+          boxShadow: chatTheme.mediaShadow,
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(ChatThemeData.mediaRadius),
+          child: GestureDetector(
+            onTap: () async => _openPreview(context, messageId, allPaths, index),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: Hero(
+                tag: ChatImagePreviewPage.heroTag(messageId, index),
+                child: Image.file(
+                  File(path),
+                  fit: BoxFit.cover,
+                  cacheWidth: 640,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => const _ExpiredImageBox(width: 220, height: 150),
+                ),
               ),
             ),
           ),
@@ -421,51 +426,55 @@ class _GridImageTile extends StatelessWidget {
     final chatTheme = ChatThemeData.of(context);
     final exists = isDirectLocalFilePath(path) && checkLocalPathExistsSync(path);
 
-    return GestureDetector(
-      onTap: () async => _openPreview(context, messageId, allPaths, index),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: SizedBox(
-          width: width,
-          height: height,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Hero(
-                tag: ChatImagePreviewPage.heroTag(messageId, index),
-                child: exists
-                    ? Image.file(
-                        File(path),
-                        fit: BoxFit.cover,
-                        cacheWidth: 420,
-                        gaplessPlayback: true,
-                        errorBuilder: (_, _, _) => Container(
+    return DesktopFileDragSource(
+      enabled: exists,
+      paths: [path],
+      child: GestureDetector(
+        onTap: () async => _openPreview(context, messageId, allPaths, index),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Hero(
+                  tag: ChatImagePreviewPage.heroTag(messageId, index),
+                  child: exists
+                      ? Image.file(
+                          File(path),
+                          fit: BoxFit.cover,
+                          cacheWidth: 420,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, _, _) => Container(
+                            color: chatTheme.expiredBackground,
+                            alignment: Alignment.center,
+                            child: Icon(LucideIcons.imageOff, size: 22, color: chatTheme.expiredForeground),
+                          ),
+                        )
+                      : Container(
                           color: chatTheme.expiredBackground,
                           alignment: Alignment.center,
                           child: Icon(LucideIcons.imageOff, size: 22, color: chatTheme.expiredForeground),
                         ),
-                      )
-                    : Container(
-                        color: chatTheme.expiredBackground,
-                        alignment: Alignment.center,
-                        child: Icon(LucideIcons.imageOff, size: 22, color: chatTheme.expiredForeground),
+                ),
+                if (overflowCount > 0)
+                  Container(
+                    color: Colors.black.withValues(alpha: 0.48),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '+$overflowCount',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
                       ),
-              ),
-              if (overflowCount > 0)
-                Container(
-                  color: Colors.black.withValues(alpha: 0.48),
-                  alignment: Alignment.center,
-                  child: Text(
-                    '+$overflowCount',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

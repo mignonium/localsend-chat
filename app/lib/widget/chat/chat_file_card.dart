@@ -7,6 +7,7 @@ import 'package:localsend_app/util/chat_share_helper.dart';
 import 'package:localsend_app/util/native/open_file.dart';
 import 'package:localsend_app/util/native/open_folder.dart';
 import 'package:localsend_app/util/native/platform_check.dart';
+import 'package:localsend_app/widget/chat/desktop_file_drag_source.dart';
 import 'package:localsend_isolates/util/file_path_helper.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path/path.dart' as p;
@@ -60,9 +61,12 @@ class _ChatFileCardState extends State<ChatFileCard> {
         ? (chatTheme.isDark ? const Color(0xEB1E242E) : Colors.white.withValues(alpha: 0.94))
         : chatTheme.expiredBackground.withValues(alpha: chatTheme.isDark ? 0.65 : 0.78);
 
-    return GestureDetector(
-      onTap: () => _handleOpenFile(context, filePath, fileName, fileExists),
-      child: MouseRegion(
+    return DesktopFileDragSource(
+      enabled: fileExists && isDirectLocalFilePath(filePath),
+      paths: filePath != null ? [filePath] : const [],
+      child: GestureDetector(
+        onTap: () => _handleOpenFile(context, filePath, fileName, fileExists),
+        child: MouseRegion(
         cursor: fileExists ? SystemMouseCursors.click : SystemMouseCursors.basic,
         child: Container(
           constraints: const BoxConstraints(minWidth: 236, maxWidth: 312),
@@ -244,6 +248,7 @@ class _ChatFileCardState extends State<ChatFileCard> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

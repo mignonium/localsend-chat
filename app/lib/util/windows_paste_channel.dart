@@ -22,8 +22,37 @@ class WindowsPasteChannel {
 
   static const _channel = MethodChannel('org.localsend.chat/windows_paste');
   bool _initialized = false;
+  bool _isDraggingOut = false;
   final List<WindowsNativePasteHandler> _handlers = [];
   final List<VoidCallback> _clipboardChangeListeners = [];
+
+  /// True while a native Windows OLE drag-out (`DoDragDrop`) is in flight from this window,
+  /// so our own `DropTarget` ignores self-hover / self-drop events cleanly.
+  bool get isDraggingOut => _isDraggingOut;
+
+  /// Initiates a native Windows OLE `DoDragDrop` (`CF_HDROP`, copy-only) operation so the user
+  /// can drag local files or images directly out of LocalSend into Chrome, WeChat, Word,
+  /// Photoshop, Antigravity, Desktop, etc.
+  Future<bool> startNativeFileDrag(List<String> paths) async {
+    if (!checkPlatform([TargetPlatform.windows]) || paths.isEmpty || _isDraggingOut) {
+      return false;
+    }
+    ensureInitialized();
+    _isDraggingOut = true;
+    try {
+      final result = await _channel.invokeMethod<bool>('startNativeFileDrag', paths);
+      return result ?? false;
+    } catch (_) {
+      return false;
+    } finally {
+      // Keep the self-drop guard briefly while trailing Win32 OLE drag-leave events settle.
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 140), () {
+          _isDraggingOut = false;
+        }),
+      );
+    }
+  }
 
   void ensureInitialized() {
     if (_initialized || !checkPlatform([TargetPlatform.windows])) {

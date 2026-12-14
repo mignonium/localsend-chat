@@ -7,6 +7,8 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -31,6 +33,7 @@ class FlutterWindow : public Win32Window {
 
  private:
   void TriggerNativePaste(bool is_synthetic);
+  bool StartNativeFileDrag(const std::vector<std::wstring>& paths);
 
   // The project to run.
   flutter::DartProject project_;
@@ -38,7 +41,8 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // Channel used to notify Dart when native Win32 Ctrl+V / Win+V arrives.
+  // Channel used to notify Dart when native Win32 Ctrl+V / Win+V arrives
+  // and to invoke native Win32 OLE file drag-out.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       paste_channel_;
 
@@ -47,6 +51,7 @@ class FlutterWindow : public Win32Window {
   ULONGLONG last_clipboard_update_tick_ = 0;
   bool swallow_next_v_keyup_ = false;
   bool clipboard_listener_registered_ = false;
+  bool is_dragging_files_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
